@@ -10,6 +10,7 @@ mod protocol;
 mod render;
 mod sysmon;
 mod tray;
+mod ui_icons;
 mod updater;
 mod webui;
 mod win_dialogs;

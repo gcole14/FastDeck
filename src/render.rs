@@ -8,11 +8,13 @@ use image::imageops::{FilterType, rotate90, rotate180};
 use image::{DynamicImage, GenericImageView, ImageFormat as ImgFmt, Rgb, RgbImage, RgbaImage};
 
 use crate::protocol::{DeviceSpec, ImageFormat, ImageTransform};
+use crate::win_dialogs::extract_app_icon_rgba;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TileSpec {
     pub bg: [u8; 3],
     pub image_path: Option<String>,
+    pub app_icon_path: Option<String>,
     pub icon: Option<String>,
     pub title: Option<String>,
     pub title_color: [u8; 3],
@@ -42,14 +44,15 @@ impl TitleAlign {
 impl Default for TileSpec {
     fn default() -> Self {
         Self {
-            bg: [18, 20, 26],
+            bg: [31, 31, 35],
             image_path: None,
+            app_icon_path: None,
             icon: None,
             title: None,
             title_color: [255, 255, 255],
             title_align: TitleAlign::Bottom,
-            font_size_x10: 135,
-            outline: true,
+            font_size_x10: 130,
+            outline: false,
             pressed: false,
         }
     }
@@ -72,6 +75,7 @@ pub fn parse_hex_color(s: &str, default: [u8; 3]) -> [u8; 3] {
 pub struct Renderer {
     font: Option<FontVec>,
     source_cache: HashMap<PathBuf, RgbaImage>,
+    app_icon_cache: HashMap<String, Option<RgbaImage>>,
     encoded_cache: HashMap<(TileSpec, u32, u32), Vec<u8>>,
     blank_cache: HashMap<(u32, u32), Vec<u8>>,
 }
@@ -82,6 +86,7 @@ impl Renderer {
         Self {
             font,
             source_cache: HashMap::new(),
+            app_icon_cache: HashMap::new(),
             encoded_cache: HashMap::new(),
             blank_cache: HashMap::new(),
         }
@@ -89,6 +94,7 @@ impl Renderer {
 
     pub fn clear_caches(&mut self) {
         self.source_cache.clear();
+        self.app_icon_cache.clear();
         self.encoded_cache.clear();
     }
 
@@ -106,16 +112,50 @@ impl Renderer {
     pub fn render_tile_rgb(&mut self, tile: &TileSpec, w: u32, h: u32) -> RgbImage {
         let mut canvas = RgbImage::from_pixel(w, h, Rgb(tile.bg));
 
-        // 1. Draw image file if present
+        // 1. Draw explicit custom image file if present
+        let mut drew_visual = false;
         if let Some(ref path_str) = tile.image_path {
             if !path_str.is_empty() {
                 if let Some(src) = self.load_image_rgba(Path::new(path_str), w, h) {
                     alpha_blit_centered(&mut canvas, &src);
+                    drew_visual = true;
                 }
             }
-        } else if let Some(ref icon_name) = tile.icon {
-            // 2. Draw built-in procedural vector icon
-            draw_builtin_icon(&mut canvas, icon_name, tile.title.is_some());
+        }
+
+        // 2. Otherwise try Windows system icon for Open App/File targets
+        if !drew_visual {
+            if let Some(ref app_path) = tile.app_icon_path {
+                let has_title = tile
+                    .title
+                    .as_deref()
+                    .map(|t| !t.trim().is_empty())
+                    .unwrap_or(false);
+                if let Some(src) = self.load_app_icon_rgba(app_path, w, h, has_title) {
+                    let ox = w.saturating_sub(src.width()) / 2;
+                    let oy = if has_title {
+                        match tile.title_align {
+                            TitleAlign::Top => h.saturating_sub(src.height()).saturating_sub(6),
+                            TitleAlign::Middle => h.saturating_sub(src.height()) / 2,
+                            TitleAlign::Bottom => {
+                                let target_cy = (h * 38) / 100;
+                                target_cy.saturating_sub(src.height() / 2)
+                            }
+                        }
+                    } else {
+                        h.saturating_sub(src.height()) / 2
+                    };
+                    alpha_blit_at(&mut canvas, &src, ox, oy);
+                    drew_visual = true;
+                }
+            }
+        }
+
+        // 3. Fallback to built-in procedural vector icon
+        if !drew_visual {
+            if let Some(ref icon_name) = tile.icon {
+                draw_builtin_icon(&mut canvas, icon_name, tile.title.is_some());
+            }
         }
 
         // 3. Draw title overlay
@@ -132,12 +172,12 @@ impl Renderer {
             }
         }
 
-        // 4. Pressed visual feedback (crisp accent border + slight brighten)
+        // 4. Pressed visual feedback (crisp mint border + slight brighten)
         if tile.pressed {
             for y in 0..h {
                 for x in 0..w {
                     if x < 3 || y < 3 || x >= w - 3 || y >= h - 3 {
-                        canvas.put_pixel(x, y, Rgb([90, 200, 255]));
+                        canvas.put_pixel(x, y, Rgb([122, 228, 196]));
                     } else {
                         let p = canvas.get_pixel(x, y).0;
                         canvas.put_pixel(
@@ -275,6 +315,41 @@ impl Renderer {
         self.draw_text(&mut canvas, label, (h as f32) * 0.17, [165, 175, 195], TitleAlign::Top, false);
         self.draw_text(&mut canvas, value_text, (h as f32) * 0.27, [255, 255, 255], TitleAlign::Middle, true);
         canvas
+    }
+
+    fn load_app_icon_rgba(
+        &mut self,
+        app_path: &str,
+        w: u32,
+        h: u32,
+        has_title: bool,
+    ) -> Option<RgbaImage> {
+        let key = app_path.trim().to_ascii_lowercase();
+        let raw_opt = if let Some(cached) = self.app_icon_cache.get(&key) {
+            cached.clone()
+        } else {
+            let extracted = extract_app_icon_rgba(app_path, 96);
+            if self.app_icon_cache.len() > 256 {
+                self.app_icon_cache.clear();
+            }
+            self.app_icon_cache.insert(key, extracted.clone());
+            extracted
+        };
+        let raw = raw_opt?;
+        let target_side = if has_title {
+            ((w.min(h) as f32) * 0.56).round().max(24.0) as u32
+        } else {
+            ((w.min(h) as f32) * 0.72).round().max(28.0) as u32
+        };
+        if raw.width() == target_side && raw.height() == target_side {
+            Some(raw)
+        } else {
+            Some(
+                DynamicImage::ImageRgba8(raw)
+                    .resize(target_side, target_side, FilterType::Lanczos3)
+                    .to_rgba8(),
+            )
+        }
     }
 
     fn load_image_rgba(&mut self, path: &Path, w: u32, h: u32) -> Option<RgbaImage> {
@@ -453,6 +528,10 @@ fn rasterize_line(
 fn alpha_blit_centered(dst: &mut RgbImage, src: &RgbaImage) {
     let ox = dst.width().saturating_sub(src.width()) / 2;
     let oy = dst.height().saturating_sub(src.height()) / 2;
+    alpha_blit_at(dst, src, ox, oy);
+}
+
+fn alpha_blit_at(dst: &mut RgbImage, src: &RgbaImage, ox: u32, oy: u32) {
     for sy in 0..src.height() {
         let dy = oy + sy;
         if dy >= dst.height() {
@@ -554,114 +633,162 @@ fn draw_builtin_icon(canvas: &mut RgbImage, name: &str, has_title: bool) {
     let w = canvas.width() as i32;
     let h = canvas.height() as i32;
     let cx = w / 2;
-    let cy = if has_title { (h * 40) / 100 } else { h / 2 };
+    let cy = if has_title { (h * 39) / 100 } else { h / 2 };
+    let white = [236, 240, 245];
+    let mint = [122, 228, 196];
 
     match name {
         "back" => {
-            draw_rounded_border(canvas, [70, 95, 130]);
-            let c = [225, 235, 255];
-            // Curved/angled back arrow
-            draw_line(canvas, cx - 12, cy, cx + 12, cy, 4, c);
-            draw_line(canvas, cx - 12, cy, cx - 2, cy - 10, 4, c);
-            draw_line(canvas, cx - 12, cy, cx - 2, cy + 10, 4, c);
+            draw_line(canvas, cx - 12, cy, cx + 12, cy, 3, white);
+            draw_line(canvas, cx - 12, cy, cx - 3, cy - 9, 3, white);
+            draw_line(canvas, cx - 12, cy, cx - 3, cy + 9, 3, white);
         }
         "folder" => {
-            let c = [245, 185, 65];
-            fill_rect(canvas, cx - 18, cy - 13, cx - 2, cy - 8, c);
-            fill_rect(canvas, cx - 18, cy - 9, cx + 18, cy + 13, c);
-            fill_rect(canvas, cx - 15, cy - 5, cx + 15, cy + 10, [215, 155, 45]);
+            // Crisp outline folder
+            draw_line(canvas, cx - 15, cy - 11, cx - 3, cy - 11, 3, mint);
+            draw_line(canvas, cx - 3, cy - 11, cx + 1, cy - 7, 3, mint);
+            draw_line(canvas, cx + 1, cy - 7, cx + 15, cy - 7, 3, mint);
+            draw_line(canvas, cx + 15, cy - 7, cx + 15, cy + 11, 3, mint);
+            draw_line(canvas, cx + 15, cy + 11, cx - 15, cy + 11, 3, mint);
+            draw_line(canvas, cx - 15, cy + 11, cx - 15, cy - 11, 3, mint);
+        }
+        "screenshot" => {
+            // Four corner viewfinder brackets
+            draw_line(canvas, cx - 13, cy - 11, cx - 6, cy - 11, 3, white);
+            draw_line(canvas, cx - 13, cy - 11, cx - 13, cy - 4, 3, white);
+            draw_line(canvas, cx + 6, cy - 11, cx + 13, cy - 11, 3, white);
+            draw_line(canvas, cx + 13, cy - 11, cx + 13, cy - 4, 3, white);
+            draw_line(canvas, cx - 13, cy + 11, cx - 6, cy + 11, 3, white);
+            draw_line(canvas, cx - 13, cy + 11, cx - 13, cy + 4, 3, white);
+            draw_line(canvas, cx + 6, cy + 11, cx + 13, cy + 11, 3, white);
+            draw_line(canvas, cx + 13, cy + 11, cx + 13, cy + 4, 3, white);
+        }
+        "desktop" => {
+            draw_line(canvas, cx - 14, cy - 11, cx + 14, cy - 11, 3, white);
+            draw_line(canvas, cx + 14, cy - 11, cx + 14, cy + 5, 3, white);
+            draw_line(canvas, cx + 14, cy + 5, cx - 14, cy + 5, 3, white);
+            draw_line(canvas, cx - 14, cy + 5, cx - 14, cy - 11, 3, white);
+            draw_line(canvas, cx, cy + 5, cx, cy + 12, 3, white);
+            draw_line(canvas, cx - 7, cy + 12, cx + 7, cy + 12, 3, white);
+        }
+        "audio" | "headphones" => {
+            draw_circle(canvas, cx, cy - 1, 12, white, false);
+            fill_rect(canvas, cx - 14, cy + 2, cx + 15, cy + 15, *canvas.get_pixel(0, 0).0.as_slice().first().map(|_| &canvas.get_pixel(0, 0).0).unwrap_or(&[31, 31, 35]));
+            fill_rect(canvas, cx - 14, cy + 1, cx - 9, cy + 11, white);
+            fill_rect(canvas, cx + 10, cy + 1, cx + 15, cy + 11, white);
+        }
+        "clock" => {
+            draw_circle(canvas, cx, cy, 12, white, false);
+            draw_line(canvas, cx, cy, cx, cy - 7, 2, white);
+            draw_line(canvas, cx, cy, cx + 6, cy + 3, 2, white);
+        }
+        "cpu" => {
+            draw_line(canvas, cx - 9, cy - 9, cx + 9, cy - 9, 2, white);
+            draw_line(canvas, cx + 9, cy - 9, cx + 9, cy + 9, 2, white);
+            draw_line(canvas, cx + 9, cy + 9, cx - 9, cy + 9, 2, white);
+            draw_line(canvas, cx - 9, cy + 9, cx - 9, cy - 9, 2, white);
+            for d in [-5, 0, 5] {
+                draw_line(canvas, cx + d, cy - 14, cx + d, cy - 9, 2, white);
+                draw_line(canvas, cx + d, cy + 9, cx + d, cy + 14, 2, white);
+                draw_line(canvas, cx - 14, cy + d, cx - 9, cy + d, 2, white);
+                draw_line(canvas, cx + 9, cy + d, cx + 14, cy + d, 2, white);
+            }
+        }
+        "ram" => {
+            draw_line(canvas, cx - 14, cy - 6, cx + 14, cy - 6, 2, white);
+            draw_line(canvas, cx + 14, cy - 6, cx + 14, cy + 6, 2, white);
+            draw_line(canvas, cx + 14, cy + 6, cx - 14, cy + 6, 2, white);
+            draw_line(canvas, cx - 14, cy + 6, cx - 14, cy - 6, 2, white);
+            for d in [-8, -2, 4, 10] {
+                fill_rect(canvas, cx + d - 2, cy - 2, cx + d + 1, cy + 3, white);
+            }
+        }
+        "timer" => {
+            draw_circle(canvas, cx, cy + 2, 11, white, false);
+            draw_line(canvas, cx - 5, cy - 12, cx + 5, cy - 12, 2, white);
+            draw_line(canvas, cx, cy + 2, cx + 5, cy - 3, 2, white);
         }
         "next_page" => {
-            let c = [110, 210, 255];
-            draw_line(canvas, cx - 8, cy - 12, cx + 8, cy, 4, c);
-            draw_line(canvas, cx + 8, cy, cx - 8, cy + 12, 4, c);
+            draw_line(canvas, cx - 6, cy - 11, cx + 7, cy, 3, white);
+            draw_line(canvas, cx + 7, cy, cx - 6, cy + 11, 3, white);
         }
         "prev_page" => {
-            let c = [110, 210, 255];
-            draw_line(canvas, cx + 8, cy - 12, cx - 8, cy, 4, c);
-            draw_line(canvas, cx - 8, cy, cx + 8, cy + 12, 4, c);
+            draw_line(canvas, cx + 6, cy - 11, cx - 7, cy, 3, white);
+            draw_line(canvas, cx - 7, cy, cx + 6, cy + 11, 3, white);
         }
         "play_pause" => {
-            let c = [90, 230, 140];
-            for dx in 0..14 {
-                let half = ((14 - dx) * 10) / 14;
-                fill_rect(canvas, cx - 14 + dx, cy - half, cx - 13 + dx, cy + half + 1, c);
-            }
-            fill_rect(canvas, cx + 4, cy - 10, cx + 8, cy + 11, c);
-            fill_rect(canvas, cx + 11, cy - 10, cx + 15, cy + 11, c);
+            draw_line(canvas, cx - 12, cy - 9, cx + 1, cy, 3, white);
+            draw_line(canvas, cx + 1, cy, cx - 12, cy + 9, 3, white);
+            draw_line(canvas, cx - 12, cy - 9, cx - 12, cy + 9, 3, white);
+            fill_rect(canvas, cx + 5, cy - 9, cx + 8, cy + 10, white);
+            fill_rect(canvas, cx + 11, cy - 9, cx + 14, cy + 10, white);
         }
         "mute" => {
-            let c = [245, 95, 95];
-            fill_rect(canvas, cx - 16, cy - 6, cx - 8, cy + 7, c);
-            for dx in 0..9 {
-                fill_rect(canvas, cx - 8 + dx, cy - 6 - dx, cx - 7 + dx, cy + 7 + dx, c);
-            }
-            draw_line(canvas, cx + 5, cy - 7, cx + 17, cy + 7, 3, c);
-            draw_line(canvas, cx + 17, cy - 7, cx + 5, cy + 7, 3, c);
+            draw_line(canvas, cx - 4, cy - 11, cx + 4, cy - 11, 3, white);
+            draw_line(canvas, cx - 4, cy - 11, cx - 4, cy + 2, 3, white);
+            draw_line(canvas, cx + 4, cy - 11, cx + 4, cy + 2, 3, white);
+            draw_line(canvas, cx - 4, cy + 2, cx + 4, cy + 2, 3, white);
+            draw_line(canvas, cx, cy + 6, cx, cy + 12, 3, white);
+            draw_line(canvas, cx - 13, cy - 12, cx + 13, cy + 12, 3, white);
         }
         "vol_up" => {
-            let c = [100, 215, 255];
-            fill_rect(canvas, cx - 17, cy - 6, cx - 9, cy + 7, c);
-            for dx in 0..9 {
-                fill_rect(canvas, cx - 9 + dx, cy - 6 - dx, cx - 8 + dx, cy + 7 + dx, c);
-            }
-            fill_rect(canvas, cx + 6, cy - 2, cx + 18, cy + 2, c);
-            fill_rect(canvas, cx + 10, cy - 6, cx + 14, cy + 6, c);
+            draw_line(canvas, cx - 14, cy - 4, cx - 8, cy - 4, 3, white);
+            draw_line(canvas, cx - 8, cy - 4, cx - 1, cy - 10, 3, white);
+            draw_line(canvas, cx - 1, cy - 10, cx - 1, cy + 10, 3, white);
+            draw_line(canvas, cx - 1, cy + 10, cx - 8, cy + 4, 3, white);
+            draw_line(canvas, cx - 8, cy + 4, cx - 14, cy + 4, 3, white);
+            draw_line(canvas, cx - 14, cy - 4, cx - 14, cy + 4, 3, white);
+            draw_line(canvas, cx + 5, cy, cx + 15, cy, 3, white);
+            draw_line(canvas, cx + 10, cy - 5, cx + 10, cy + 5, 3, white);
         }
         "vol_down" => {
-            let c = [100, 185, 240];
-            fill_rect(canvas, cx - 17, cy - 6, cx - 9, cy + 7, c);
-            for dx in 0..9 {
-                fill_rect(canvas, cx - 9 + dx, cy - 6 - dx, cx - 8 + dx, cy + 7 + dx, c);
-            }
-            fill_rect(canvas, cx + 6, cy - 2, cx + 18, cy + 2, c);
+            draw_line(canvas, cx - 14, cy - 4, cx - 8, cy - 4, 3, white);
+            draw_line(canvas, cx - 8, cy - 4, cx - 1, cy - 10, 3, white);
+            draw_line(canvas, cx - 1, cy - 10, cx - 1, cy + 10, 3, white);
+            draw_line(canvas, cx - 1, cy + 10, cx - 8, cy + 4, 3, white);
+            draw_line(canvas, cx - 8, cy + 4, cx - 14, cy + 4, 3, white);
+            draw_line(canvas, cx - 14, cy - 4, cx - 14, cy + 4, 3, white);
+            draw_line(canvas, cx + 5, cy, cx + 15, cy, 3, white);
         }
         "brightness" => {
-            let c = [255, 215, 80];
-            draw_circle(canvas, cx, cy, 8, c, true);
+            draw_circle(canvas, cx, cy, 7, white, false);
             for &(dx, dy) in &[
-                (0, -14), (0, 14), (-14, 0), (14, 0),
-                (-10, -10), (10, -10), (-10, 10), (10, 10),
+                (0, -13), (0, 13), (-13, 0), (13, 0),
+                (-9, -9), (9, -9), (-9, 9), (9, 9),
             ] {
-                fill_rect(canvas, cx + dx - 1, cy + dy - 1, cx + dx + 2, cy + dy + 2, c);
+                fill_rect(canvas, cx + dx - 1, cy + dy - 1, cx + dx + 2, cy + dy + 2, white);
             }
         }
         "sleep" => {
-            let c = [165, 140, 255];
-            draw_circle(canvas, cx, cy, 13, c, true);
-            draw_circle(canvas, cx + 6, cy - 4, 11, [18, 20, 26], true);
+            let bg = canvas.get_pixel(0, 0).0;
+            draw_circle(canvas, cx, cy, 12, white, true);
+            draw_circle(canvas, cx + 5, cy - 4, 10, bg, true);
         }
         "web" => {
-            let c = [95, 195, 255];
-            draw_circle(canvas, cx, cy, 13, c, false);
-            draw_line(canvas, cx - 12, cy, cx + 12, cy, 2, c);
-            draw_line(canvas, cx, cy - 12, cx, cy + 12, 2, c);
+            draw_circle(canvas, cx, cy, 12, white, false);
+            draw_line(canvas, cx - 11, cy, cx + 11, cy, 2, white);
+            draw_line(canvas, cx, cy - 11, cx, cy + 11, 2, white);
         }
         "terminal" | "cmd" => {
-            let c = [90, 235, 150];
-            draw_rounded_border(canvas, [50, 95, 70]);
-            draw_line(canvas, cx - 12, cy - 8, cx - 3, cy, 3, c);
-            draw_line(canvas, cx - 3, cy, cx - 12, cy + 8, 3, c);
-            fill_rect(canvas, cx + 1, cy + 5, cx + 13, cy + 8, c);
+            draw_line(canvas, cx - 11, cy - 7, cx - 3, cy, 3, white);
+            draw_line(canvas, cx - 3, cy, cx - 11, cy + 7, 3, white);
+            fill_rect(canvas, cx + 1, cy + 5, cx + 12, cy + 8, white);
         }
         "hotkey" => {
-            let c = [200, 145, 255];
-            draw_rounded_border(canvas, [85, 65, 120]);
-            fill_rect(canvas, cx - 14, cy - 8, cx + 14, cy + 8, [45, 38, 65]);
-            draw_line(canvas, cx - 14, cy - 8, cx + 14, cy - 8, 2, c);
-            draw_line(canvas, cx - 14, cy + 8, cx + 14, cy + 8, 2, c);
+            draw_line(canvas, cx - 13, cy - 7, cx + 13, cy - 7, 2, white);
+            draw_line(canvas, cx + 13, cy - 7, cx + 13, cy + 7, 2, white);
+            draw_line(canvas, cx + 13, cy + 7, cx - 13, cy + 7, 2, white);
+            draw_line(canvas, cx - 13, cy + 7, cx - 13, cy - 7, 2, white);
+            draw_line(canvas, cx - 7, cy + 2, cx + 7, cy + 2, 2, white);
         }
         "text" => {
-            let c = [255, 195, 110];
-            fill_rect(canvas, cx - 12, cy - 11, cx + 12, cy - 7, c);
-            fill_rect(canvas, cx - 2, cy - 11, cx + 2, cy + 12, c);
+            fill_rect(canvas, cx - 11, cy - 10, cx + 11, cy - 7, white);
+            fill_rect(canvas, cx - 2, cy - 10, cx + 2, cy + 11, white);
         }
         "open" => {
-            let c = [110, 220, 210];
-            draw_rounded_border(canvas, [55, 100, 95]);
-            draw_line(canvas, cx - 8, cy + 8, cx + 8, cy - 8, 3, c);
-            draw_line(canvas, cx - 1, cy - 8, cx + 8, cy - 8, 3, c);
-            draw_line(canvas, cx + 8, cy - 8, cx + 8, cy + 1, 3, c);
+            draw_line(canvas, cx - 8, cy + 8, cx + 8, cy - 8, 3, white);
+            draw_line(canvas, cx - 1, cy - 8, cx + 8, cy - 8, 3, white);
+            draw_line(canvas, cx + 8, cy - 8, cx + 8, cy + 1, 3, white);
         }
         _ => {
             draw_rounded_border(canvas, [65, 72, 90]);

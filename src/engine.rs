@@ -23,7 +23,9 @@ pub enum EngineCmd {
     SetSleepTimeout(u32),
     ToggleSleep,
     SelectPage(usize),
+    #[allow(dead_code)]
     OpenFolder(String),
+    SwitchFolder(String),
     BackFolder,
     SimulateKey(usize),
     ImportElgato,
@@ -320,6 +322,19 @@ impl Engine {
                     {
                         self.folder_stack.push(fid);
                     }
+                    self.render_all_keys();
+                    self.sync_shared_state(true);
+                }
+            }
+            EngineCmd::SwitchFolder(fid) => {
+                if self
+                    .config
+                    .folders
+                    .iter()
+                    .any(|f| f.id.eq_ignore_ascii_case(&fid))
+                {
+                    self.folder_stack.clear();
+                    self.folder_stack.push(fid);
                     self.render_all_keys();
                     self.sync_shared_state(true);
                 }

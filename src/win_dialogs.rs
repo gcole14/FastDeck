@@ -1,15 +1,24 @@
 use std::ffi::{OsStr, OsString};
 use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use image::RgbaImage;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
+    GetObjectW, ReleaseDC,
+};
+use windows_sys::Win32::Storage::FileSystem::SearchPathW;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RegCloseKey, RegDeleteValueW,
-    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_SZ, RegCloseKey,
+    RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, OpenProcess, PROCESS_TERMINATE, TerminateProcess,
@@ -17,9 +26,12 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{
+    SHFILEINFOW, SHGFI_ICON, SHGFI_ICONLOCATION, SHGFI_LARGEICON, SHGetFileInfoW, ShellExecuteW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, PostMessageW, SW_SHOWNORMAL, WM_APP,
+    DestroyIcon, FindWindowW, GetIconInfo, HICON, ICONINFO, PostMessageW, PrivateExtractIconsW,
+    SW_SHOWNORMAL, WM_APP,
 };
 
 pub const WM_FASTDECK_WAKE: u32 = WM_APP + 2;
@@ -252,5 +264,401 @@ pub fn open_shell(target: &str) {
             null(),
             SW_SHOWNORMAL,
         );
+    }
+}
+
+/// Extracts the Windows system icon for an executable, shortcut (`.lnk`/`.url`), file, or folder
+/// as an `RgbaImage` with full 32-bit alpha transparency.
+pub fn extract_app_icon_rgba(path_or_cmd: &str, preferred_size: u32) -> Option<RgbaImage> {
+    let raw = path_or_cmd.trim().trim_matches('"');
+    if raw.is_empty() {
+        return None;
+    }
+
+    let resolved = resolve_target_path(raw)?;
+    let lower = resolved.to_ascii_lowercase();
+    let size = preferred_size.clamp(32, 256);
+
+    // 1. Handle .url shortcuts (e.g. Steam desktop game shortcuts with IconFile=...)
+    if lower.ends_with(".url") {
+        if let Some((icon_file, icon_idx)) = parse_url_shortcut_icon(&resolved) {
+            if let Some(img) = extract_from_file_hi_res(&icon_file, icon_idx, size) {
+                return Some(img);
+            }
+        }
+    }
+
+    // 2. Direct high-resolution extraction for .exe / .dll / .ico
+    if lower.ends_with(".exe") || lower.ends_with(".dll") || lower.ends_with(".ico") {
+        if let Some(img) = extract_from_file_hi_res(&resolved, 0, size) {
+            return Some(img);
+        }
+    }
+
+    // 3. Query shell icon location (resolves .lnk targets and custom folder/file icons to high-res PE/ICO)
+    if let Some((icon_file, icon_idx)) = query_shell_icon_location(&resolved) {
+        if !icon_file.is_empty() {
+            if let Some(img) = extract_from_file_hi_res(&icon_file, icon_idx, size) {
+                return Some(img);
+            }
+        }
+    }
+
+    // 4. Fallback: SHGetFileInfoW large icon (works for .lnk, folders, document associations, etc.)
+    let hicon = unsafe {
+        let wide = wide_null(&resolved);
+        let mut shfi: SHFILEINFOW = zeroed();
+        let res = SHGetFileInfoW(
+            wide.as_ptr(),
+            0,
+            &mut shfi,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        );
+        if res != 0 && !shfi.hIcon.is_null() {
+            shfi.hIcon
+        } else {
+            null_mut()
+        }
+    };
+    if !hicon.is_null() {
+        let img = hicon_to_rgba(hicon);
+        unsafe { DestroyIcon(hicon) };
+        return img;
+    }
+
+    None
+}
+
+fn resolve_target_path(raw: &str) -> Option<String> {
+    if Path::new(raw).exists() {
+        return Some(raw.to_string());
+    }
+    // Expand simple %ENV% variables if present
+    let expanded = expand_env_vars(raw);
+    if expanded != raw && Path::new(&expanded).exists() {
+        return Some(expanded);
+    }
+
+    // Search PATH / System32 via SearchPathW
+    let name_wide = wide_null(raw);
+    let ext_wide = wide_null(".exe");
+    let mut buf = vec![0u16; 4096];
+    let n = unsafe {
+        SearchPathW(
+            null(),
+            name_wide.as_ptr(),
+            ext_wide.as_ptr(),
+            buf.len() as u32,
+            buf.as_mut_ptr(),
+            null_mut(),
+        )
+    };
+    if n > 0 && (n as usize) < buf.len() {
+        let found = OsString::from_wide(&buf[..n as usize])
+            .to_string_lossy()
+            .into_owned();
+        if Path::new(&found).exists() {
+            return Some(found);
+        }
+    }
+
+    // Check Windows "App Paths" registry (resolves "steam", "chrome", "firefox", etc.)
+    let candidates = if raw.to_ascii_lowercase().ends_with(".exe") {
+        vec![raw.to_string()]
+    } else {
+        vec![format!("{raw}.exe"), raw.to_string()]
+    };
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for cand in &candidates {
+            let subkey = format!(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{cand}"
+            );
+            if let Some(val) = read_registry_default_string(root, &subkey) {
+                let clean = val.trim().trim_matches('"').to_string();
+                if Path::new(&clean).exists() {
+                    return Some(clean);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn expand_env_vars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            let mut var = String::new();
+            let mut closed = false;
+            for vc in chars.by_ref() {
+                if vc == '%' {
+                    closed = true;
+                    break;
+                }
+                var.push(vc);
+            }
+            if closed && !var.is_empty() {
+                if let Ok(val) = std::env::var(&var) {
+                    out.push_str(&val);
+                } else {
+                    out.push('%');
+                    out.push_str(&var);
+                    out.push('%');
+                }
+            } else {
+                out.push('%');
+                out.push_str(&var);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn read_registry_default_string(root: HKEY, subkey: &str) -> Option<String> {
+    let sub_w = wide_null(subkey);
+    unsafe {
+        let mut hkey: HKEY = null_mut();
+        if RegOpenKeyExW(root, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return None;
+        }
+        let mut reg_type = 0u32;
+        let mut byte_len = 0u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            null(),
+            null_mut(),
+            &mut reg_type,
+            null_mut(),
+            &mut byte_len,
+        );
+        if ok != 0 || byte_len == 0 || byte_len > 8192 {
+            RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u16; (byte_len as usize + 1) / 2];
+        let ok2 = RegQueryValueExW(
+            hkey,
+            null(),
+            null_mut(),
+            &mut reg_type,
+            buf.as_mut_ptr() as *mut u8,
+            &mut byte_len,
+        );
+        RegCloseKey(hkey);
+        if ok2 != 0 {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(OsString::from_wide(&buf[..len]).to_string_lossy().into_owned())
+    }
+}
+
+fn parse_url_shortcut_icon(path: &str) -> Option<(String, i32)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut icon_file = None;
+    let mut icon_idx = 0i32;
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("IconFile") {
+                let v = v.trim().trim_matches('"');
+                if !v.is_empty() {
+                    icon_file = Some(expand_env_vars(v));
+                }
+            } else if k.trim().eq_ignore_ascii_case("IconIndex") {
+                icon_idx = v.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    icon_file.map(|f| (f, icon_idx))
+}
+
+fn query_shell_icon_location(path: &str) -> Option<(String, i32)> {
+    unsafe {
+        let wide = wide_null(path);
+        let mut shfi: SHFILEINFOW = zeroed();
+        let res = SHGetFileInfoW(
+            wide.as_ptr(),
+            0,
+            &mut shfi,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICONLOCATION,
+        );
+        if res == 0 {
+            return None;
+        }
+        let len = shfi
+            .szDisplayName
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(shfi.szDisplayName.len());
+        let file = OsString::from_wide(&shfi.szDisplayName[..len])
+            .to_string_lossy()
+            .into_owned();
+        if file.is_empty() {
+            None
+        } else {
+            Some((file, shfi.iIcon))
+        }
+    }
+}
+
+fn extract_from_file_hi_res(file_path: &str, icon_index: i32, size: u32) -> Option<RgbaImage> {
+    let wide = wide_null(file_path);
+    let mut hicon: HICON = null_mut();
+    let mut icon_id: u32 = 0;
+    let count = unsafe {
+        PrivateExtractIconsW(
+            wide.as_ptr(),
+            icon_index,
+            size as i32,
+            size as i32,
+            &mut hicon,
+            &mut icon_id,
+            1,
+            0,
+        )
+    };
+    if count == 0 || count == u32::MAX || hicon.is_null() {
+        return None;
+    }
+    let img = hicon_to_rgba(hicon);
+    unsafe { DestroyIcon(hicon) };
+    img
+}
+
+fn hicon_to_rgba(hicon: HICON) -> Option<RgbaImage> {
+    unsafe {
+        let mut info: ICONINFO = zeroed();
+        if GetIconInfo(hicon, &mut info) == 0 {
+            return None;
+        }
+        let result = (|| -> Option<RgbaImage> {
+            let hbm_color = info.hbmColor;
+            if hbm_color.is_null() {
+                return None;
+            }
+            let mut bmp: BITMAP = zeroed();
+            if GetObjectW(
+                hbm_color,
+                size_of::<BITMAP>() as i32,
+                &mut bmp as *mut _ as *mut _,
+            ) == 0
+            {
+                return None;
+            }
+            let w = bmp.bmWidth.unsigned_abs();
+            let h = bmp.bmHeight.unsigned_abs();
+            if w == 0 || h == 0 || w > 512 || h > 512 {
+                return None;
+            }
+
+            let hdc = GetDC(null_mut());
+            if hdc.is_null() {
+                return None;
+            }
+
+            let mut bmi: BITMAPINFO = zeroed();
+            bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = w as i32;
+            bmi.bmiHeader.biHeight = -(h as i32); // top-down DIB
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+
+            let pixel_bytes = (w as usize) * (h as usize) * 4;
+            let mut color_bgra = vec![0u8; pixel_bytes];
+            let got = GetDIBits(
+                hdc,
+                hbm_color,
+                0,
+                h,
+                color_bgra.as_mut_ptr() as *mut _,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            if got == 0 {
+                ReleaseDC(null_mut(), hdc);
+                return None;
+            }
+
+            let has_alpha = color_bgra.chunks_exact(4).any(|px| px[3] != 0);
+            let mut mask_bgra = Vec::new();
+            if !has_alpha && !info.hbmMask.is_null() {
+                mask_bgra.resize(pixel_bytes, 0);
+                let _ = GetDIBits(
+                    hdc,
+                    info.hbmMask,
+                    0,
+                    h,
+                    mask_bgra.as_mut_ptr() as *mut _,
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                );
+            }
+            ReleaseDC(null_mut(), hdc);
+
+            let mut rgba = vec![0u8; pixel_bytes];
+            for i in 0..(w as usize * h as usize) {
+                let off = i * 4;
+                let b = color_bgra[off];
+                let g = color_bgra[off + 1];
+                let r = color_bgra[off + 2];
+                let a = if has_alpha {
+                    color_bgra[off + 3]
+                } else if !mask_bgra.is_empty() {
+                    if mask_bgra[off] == 0 { 255 } else { 0 }
+                } else {
+                    255
+                };
+                rgba[off] = r;
+                rgba[off + 1] = g;
+                rgba[off + 2] = b;
+                rgba[off + 3] = a;
+            }
+
+            RgbaImage::from_raw(w, h, rgba)
+        })();
+
+        if !info.hbmColor.is_null() {
+            DeleteObject(info.hbmColor);
+        }
+        if !info.hbmMask.is_null() {
+            DeleteObject(info.hbmMask);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_system_icons() {
+        for target in [
+            r"C:\Program Files (x86)\Steam\steam.exe",
+            "notepad",
+        ] {
+            if let Some(img) = extract_app_icon_rgba(target, 96) {
+                let opaque = img.pixels().filter(|p| p.0[3] > 20).count();
+                let non_black = img
+                    .pixels()
+                    .filter(|p| p.0[3] > 20 && (p.0[0] > 10 || p.0[1] > 10 || p.0[2] > 10))
+                    .count();
+                println!(
+                    "target={target} -> {}x{}, opaque={opaque}, non_black={non_black}",
+                    img.width(),
+                    img.height()
+                );
+                assert!(opaque > 50, "expected visible opaque pixels for {target}");
+            } else {
+                println!("target={target} -> None");
+            }
+        }
     }
 }

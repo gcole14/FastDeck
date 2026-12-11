@@ -197,12 +197,12 @@ impl KeyConfig {
         let bg = self
             .bg
             .as_deref()
-            .map(|s| parse_hex_color(s, [18, 20, 26]))
+            .map(|s| parse_hex_color(s, [31, 31, 35]))
             .unwrap_or_else(|| {
                 if self.image.is_some() {
                     [0, 0, 0]
                 } else {
-                    [18, 20, 26]
+                    [31, 31, 35]
                 }
             });
 
@@ -220,9 +220,19 @@ impl KeyConfig {
 
         let font_size = self.font_size.unwrap_or(13.0).clamp(8.0, 28.0);
 
+        let app_icon_path = if self.image.is_none() && self.icon.is_none() {
+            match &self.action {
+                ActionConfig::Open { path, .. } if !path.trim().is_empty() => Some(path.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         TileSpec {
             bg,
             image_path: self.image.clone(),
+            app_icon_path,
             icon: default_icon,
             title: self.title.clone(),
             title_color,
@@ -253,153 +263,149 @@ impl DeckConfig {
     }
 
     pub fn default_demo() -> Self {
+        let make_key = |index: usize,
+                        title: &str,
+                        icon: &str,
+                        widget: Option<WidgetKind>,
+                        action: ActionConfig| KeyConfig {
+            index,
+            title: Some(title.into()),
+            title_color: Some("#ffffff".into()),
+            title_align: Some("bottom".into()),
+            font_size: Some(13.0),
+            bg: Some("#1f1f23".into()),
+            image: None,
+            icon: Some(icon.into()),
+            widget,
+            action,
+        };
+
+        let back_key = || make_key(0, "Back", "back", None, ActionConfig::Back);
+
         Self {
-            brightness: 80,
+            brightness: 100,
             sleep_timeout_secs: 0,
             web_port: 47321,
-            pages: vec![PageConfig {
-                id: "main".into(),
-                name: "Main".into(),
-                keys: vec![
-                    KeyConfig {
-                        index: 0,
-                        title: None,
-                        title_color: None,
-                        title_align: None,
-                        font_size: None,
-                        bg: Some("#101622".into()),
-                        image: None,
-                        icon: None,
-                        widget: Some(WidgetKind::Clock),
-                        action: ActionConfig::None,
-                    },
-                    KeyConfig {
-                        index: 1,
-                        title: None,
-                        title_color: None,
-                        title_align: None,
-                        font_size: None,
-                        bg: Some("#101a16".into()),
-                        image: None,
-                        icon: None,
-                        widget: Some(WidgetKind::Cpu),
-                        action: ActionConfig::None,
-                    },
-                    KeyConfig {
-                        index: 2,
-                        title: None,
-                        title_color: None,
-                        title_align: None,
-                        font_size: None,
-                        bg: Some("#181224".into()),
-                        image: None,
-                        icon: None,
-                        widget: Some(WidgetKind::Ram),
-                        action: ActionConfig::None,
-                    },
-                    KeyConfig {
-                        index: 3,
-                        title: Some("Screen\nShot".into()),
-                        title_color: None,
-                        title_align: Some("bottom".into()),
-                        font_size: Some(12.0),
-                        bg: Some("#16202e".into()),
-                        image: None,
-                        icon: Some("hotkey".into()),
-                        widget: None,
-                        action: ActionConfig::Hotkey {
-                            modifiers: vec!["Win".into(), "Shift".into()],
-                            key: Some("S".into()),
-                            vk: None,
-                        },
-                    },
-                    KeyConfig {
-                        index: 4,
-                        title: Some("Desktop".into()),
-                        title_color: None,
-                        title_align: Some("bottom".into()),
-                        font_size: Some(12.0),
-                        bg: Some("#16202e".into()),
-                        image: None,
-                        icon: Some("hotkey".into()),
-                        widget: None,
-                        action: ActionConfig::Hotkey {
-                            modifiers: vec!["Win".into()],
-                            key: Some("D".into()),
-                            vk: None,
-                        },
-                    },
-                    KeyConfig {
-                        index: 10,
-                        title: Some("Mute".into()),
-                        title_color: None,
-                        title_align: Some("bottom".into()),
-                        font_size: Some(12.0),
-                        bg: Some("#241418".into()),
-                        image: None,
-                        icon: Some("mute".into()),
-                        widget: None,
-                        action: ActionConfig::Media {
-                            command: MediaCommand::Mute,
-                        },
-                    },
-                    KeyConfig {
-                        index: 11,
-                        title: Some("Vol -".into()),
-                        title_color: None,
-                        title_align: Some("bottom".into()),
-                        font_size: Some(12.0),
-                        bg: Some("#142028".into()),
-                        image: None,
-                        icon: Some("vol_down".into()),
-                        widget: None,
-                        action: ActionConfig::Media {
-                            command: MediaCommand::VolumeDown,
-                        },
-                    },
-                    KeyConfig {
-                        index: 12,
-                        title: Some("Vol +".into()),
-                        title_color: None,
-                        title_align: Some("bottom".into()),
-                        font_size: Some(12.0),
-                        bg: Some("#142028".into()),
-                        image: None,
-                        icon: Some("vol_up".into()),
-                        widget: None,
-                        action: ActionConfig::Media {
-                            command: MediaCommand::VolumeUp,
-                        },
-                    },
-                    KeyConfig {
-                        index: 13,
-                        title: Some("Play".into()),
-                        title_color: None,
-                        title_align: Some("bottom".into()),
-                        font_size: Some(12.0),
-                        bg: Some("#12241a".into()),
-                        image: None,
-                        icon: Some("play_pause".into()),
-                        widget: None,
-                        action: ActionConfig::Media {
-                            command: MediaCommand::PlayPause,
-                        },
-                    },
-                    KeyConfig {
-                        index: 14,
-                        title: Some("Sleep".into()),
-                        title_color: None,
-                        title_align: Some("bottom".into()),
-                        font_size: Some(12.0),
-                        bg: Some("#1a1628".into()),
-                        image: None,
-                        icon: Some("sleep".into()),
-                        widget: None,
-                        action: ActionConfig::Sleep,
-                    },
-                ],
-            }],
-            folders: Vec::new(),
+            pages: vec![
+                PageConfig {
+                    id: "home".into(),
+                    name: "Home".into(),
+                    keys: vec![
+                        make_key(
+                            0,
+                            "Streaming",
+                            "folder",
+                            None,
+                            ActionConfig::Folder {
+                                folder_id: "streaming".into(),
+                            },
+                        ),
+                        make_key(
+                            1,
+                            "Screenshot",
+                            "screenshot",
+                            None,
+                            ActionConfig::Hotkey {
+                                modifiers: vec!["Win".into(), "Shift".into()],
+                                key: Some("S".into()),
+                                vk: None,
+                            },
+                        ),
+                        make_key(
+                            2,
+                            "Show desktop",
+                            "desktop",
+                            None,
+                            ActionConfig::Hotkey {
+                                modifiers: vec!["Win".into()],
+                                key: Some("D".into()),
+                                vk: None,
+                            },
+                        ),
+                        make_key(
+                            3,
+                            "Mute",
+                            "mute",
+                            None,
+                            ActionConfig::Media {
+                                command: MediaCommand::Mute,
+                            },
+                        ),
+                        make_key(
+                            4,
+                            "Audio",
+                            "audio",
+                            None,
+                            ActionConfig::Folder {
+                                folder_id: "audio".into(),
+                            },
+                        ),
+                        make_key(5, "Clock", "clock", Some(WidgetKind::Clock), ActionConfig::None),
+                        make_key(6, "CPU", "cpu", Some(WidgetKind::Cpu), ActionConfig::None),
+                        make_key(
+                            7,
+                            "Volume down",
+                            "vol_down",
+                            None,
+                            ActionConfig::Media {
+                                command: MediaCommand::VolumeDown,
+                            },
+                        ),
+                        make_key(
+                            8,
+                            "Volume up",
+                            "vol_up",
+                            None,
+                            ActionConfig::Media {
+                                command: MediaCommand::VolumeUp,
+                            },
+                        ),
+                        make_key(
+                            9,
+                            "Play/Pause",
+                            "play_pause",
+                            None,
+                            ActionConfig::Media {
+                                command: MediaCommand::PlayPause,
+                            },
+                        ),
+                        make_key(14, "Next page", "next_page", None, ActionConfig::NextPage),
+                    ],
+                },
+                PageConfig {
+                    id: "page-2".into(),
+                    name: "Page 2".into(),
+                    keys: vec![make_key(
+                        0,
+                        "Prev page",
+                        "prev_page",
+                        None,
+                        ActionConfig::PrevPage,
+                    )],
+                },
+            ],
+            folders: vec![
+                PageConfig {
+                    id: "streaming".into(),
+                    name: "Streaming".into(),
+                    keys: vec![back_key()],
+                },
+                PageConfig {
+                    id: "audio".into(),
+                    name: "Audio".into(),
+                    keys: vec![back_key()],
+                },
+                PageConfig {
+                    id: "editing".into(),
+                    name: "Editing".into(),
+                    keys: vec![back_key()],
+                },
+                PageConfig {
+                    id: "tools".into(),
+                    name: "Tools".into(),
+                    keys: vec![back_key()],
+                },
+            ],
         }
     }
 }

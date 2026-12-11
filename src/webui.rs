@@ -147,6 +147,20 @@ fn handle_client(
             }
             respond(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
         }
+        ("POST", "/api/folder") => {
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                if let Some(fid) = v.get("id").and_then(|x| x.as_str()) {
+                    let _ = tx.send(EngineCmd::SwitchFolder(fid.to_string()));
+                } else if v.get("back").and_then(|x| x.as_bool()).unwrap_or(false) {
+                    let _ = tx.send(EngineCmd::BackFolder);
+                }
+            }
+            respond(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
+        ("POST", "/api/refresh") => {
+            let _ = tx.send(EngineCmd::ForceRefresh);
+            respond(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
         ("POST", "/api/sleep") => {
             let _ = tx.send(EngineCmd::ToggleSleep);
             respond(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
@@ -200,24 +214,24 @@ fn render_preview_png(
             let bg = kc
                 .bg
                 .as_deref()
-                .map(|s| parse_hex_color(s, [16, 20, 30]))
-                .unwrap_or([16, 20, 30]);
+                .map(|s| parse_hex_color(s, [31, 31, 35]))
+                .unwrap_or([31, 31, 35]);
             match kc.widget {
                 Some(WidgetKind::Clock) => {
                     let (t, sub) = local_clock_strings();
-                    let img = renderer.render_clock_rgb(&t, &sub, bg, [95, 200, 255], w, h);
+                    let img = renderer.render_clock_rgb(&t, &sub, bg, [122, 228, 196], w, h);
                     encode_png(img)
                 }
                 Some(WidgetKind::Cpu) => {
-                    let img = renderer.render_meter_rgb("CPU", "LIVE", 35.0, &[], bg, [80, 230, 145], w, h);
+                    let img = renderer.render_meter_rgb("CPU", "LIVE", 35.0, &[], bg, [122, 228, 196], w, h);
                     encode_png(img)
                 }
                 Some(WidgetKind::Ram) => {
-                    let img = renderer.render_meter_rgb("RAM", "LIVE", 55.0, &[], bg, [175, 130, 255], w, h);
+                    let img = renderer.render_meter_rgb("RAM", "LIVE", 55.0, &[], bg, [122, 228, 196], w, h);
                     encode_png(img)
                 }
                 Some(WidgetKind::Timer) => {
-                    let img = renderer.render_clock_rgb("00:00", "TIMER", bg, [245, 185, 70], w, h);
+                    let img = renderer.render_clock_rgb("00:00", "TIMER", bg, [240, 185, 80], w, h);
                     encode_png(img)
                 }
                 None => renderer.render_tile_png(&kc.to_tile_spec(false), w, h),

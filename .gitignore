@@ -1,0 +1,8 @@
+/target/
+fastdeck.toml
+*.log
+*.old
+*.new
+*.res
+.DS_Store
+Thumbs.db

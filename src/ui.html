@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FastDeck — Lightweight Rust Stream Deck</title>
+<link rel="icon" type="image/x-icon" href="/favicon.ico">
+<style>
+  :root {
+    --bg: #0c0e14; --panel: #141822; --border: #252c3d;
+    --text: #e6ebf5; --muted: #8b95ad; --accent: #52b8ff; --green: #4ee08e;
+  }
+  * { box-sizing: border-box; font-family: "Segoe UI", system-ui, sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 14px 22px; background: var(--panel); border-bottom: 1px solid var(--border); gap: 16px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+  .pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #1d2433; border: 1px solid var(--border); color: var(--muted); }
+  .pill.ok { color: var(--green); border-color: #244a38; background: #11261c; }
+  .controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  button { background: #1d2536; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 13px; cursor: pointer; font-size: 13px; transition: .12s; }
+  button:hover { border-color: var(--accent); background: #232d42; }
+  button.primary { background: #1969a8; border-color: #2f8dd6; color: #fff; font-weight: 600; }
+  button.primary:hover { background: #217bc2; }
+  button.danger { background: #3b1920; border-color: #6b2937; color: #ffb3be; }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 370px; gap: 20px; padding: 22px; max-width: 1240px; width: 100%; margin: 0 auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .deck-panel, .inspector { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 18px; align-items: center; flex-wrap: wrap; }
+  .tab { padding: 6px 12px; border-radius: 8px; font-size: 13px; cursor: pointer; background: #1a202e; border: 1px solid var(--border); color: var(--muted); }
+  .tab.active { background: #1c324a; border-color: var(--accent); color: #fff; font-weight: 600; }
+  .deck-frame { background: #090b10; border: 2px solid #222836; border-radius: 20px; padding: 22px; box-shadow: 0 18px 50px rgba(0,0,0,.55); display: inline-block; }
+  .grid { display: grid; gap: 14px; }
+  .key-btn { width: 92px; height: 92px; border-radius: 14px; overflow: hidden; background: #12151e; border: 2px solid #283044; cursor: pointer; position: relative; padding: 0; transition: transform .08s, border-color .12s; }
+  .key-btn:hover { border-color: #4f678f; }
+  .key-btn.selected { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(82,184,255,.22); }
+  .key-btn:active { transform: scale(.95); }
+  .key-btn img { width: 100%; height: 100%; display: block; object-fit: cover; }
+  .key-idx { position: absolute; top: 4px; left: 6px; font-size: 10px; color: rgba(255,255,255,.45); pointer-events: none; }
+  .inspector h3 { margin: 0 0 14px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .field input, .field select, .field textarea { width: 100%; background: #0e1118; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .actions-bar { display: flex; gap: 8px; margin-top: 16px; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 14px; line-height: 1.5; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <img src="/icon.png" alt="" style="width:24px;height:24px;border-radius:6px;">
+    <span>FastDeck</span>
+    <span id="devPill" class="pill">Connecting...</span>
+    <span id="ramPill" class="pill ok">RAM: -- MB</span>
+  </div>
+  <div class="controls">
+    <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;">
+      Brightness
+      <input id="brightSlider" type="range" min="0" max="100" value="80" style="width:110px;">
+      <span id="brightVal">80%</span>
+    </label>
+    <button onclick="toggleSleep()">Sleep / Wake</button>
+    <button onclick="importElgato()">Import Elgato ProfilesV3</button>
+  </div>
+</header>
+
+<main>
+  <section class="deck-panel">
+    <div class="tabs" id="pageTabs"></div>
+    <div style="display:flex;justify-content:center;">
+      <div class="deck-frame">
+        <div class="grid" id="deckGrid"></div>
+      </div>
+    </div>
+    <p class="hint">Click a key to edit its visuals and action. Double-click a key (or use <b>Test Press</b>) to trigger it immediately. Saving updates <code>fastdeck.toml</code> and pushes straight to the Stream Deck over USB HID.</p>
+  </section>
+
+  <aside class="inspector">
+    <h3>
+      <span id="inspectorTitle">Key #0</span>
+      <button onclick="testPressSelected()">Test Press</button>
+    </h3>
+    <div class="field">
+      <label>Title (supports \n)</label>
+      <input id="fTitle" placeholder="Optional label">
+    </div>
+    <div class="row2">
+      <div class="field">
+        <label>Background</label>
+        <input id="fBg" type="color" value="#12141a" style="height:36px;padding:2px;">
+      </div>
+      <div class="field">
+        <label>Live Widget</label>
+        <select id="fWidget">
+          <option value="">None</option>
+          <option value="clock">Clock</option>
+          <option value="cpu">CPU Sparkline</option>
+          <option value="ram">RAM Sparkline</option>
+          <option value="timer">Stopwatch Timer</option>
+        </select>
+      </div>
+    </div>
+    <div class="row2">
+      <div class="field">
+        <label>Built-in Icon</label>
+        <select id="fIcon">
+          <option value="">Auto</option>
+          <option value="back">Back</option>
+          <option value="folder">Folder</option>
+          <option value="hotkey">Hotkey</option>
+          <option value="open">Open App</option>
+          <option value="web">Web</option>
+          <option value="terminal">Terminal</option>
+          <option value="play_pause">Play/Pause</option>
+          <option value="mute">Mute</option>
+          <option value="vol_up">Volume Up</option>
+          <option value="vol_down">Volume Down</option>
+          <option value="brightness">Brightness</option>
+          <option value="sleep">Sleep</option>
+          <option value="text">Text</option>
+          <option value="next_page">Next Page</option>
+          <option value="prev_page">Prev Page</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Action Type</label>
+        <select id="fActionType" onchange="renderActionFields()">
+          <option value="none">None</option>
+          <option value="hotkey">Hotkey</option>
+          <option value="media">Multimedia</option>
+          <option value="open">Open App / File</option>
+          <option value="url">Open URL</option>
+          <option value="shell">Shell Command</option>
+          <option value="text">Type / Paste Text</option>
+          <option value="next_page">Next Page</option>
+          <option value="prev_page">Prev Page</option>
+          <option value="back">Back to Parent</option>
+          <option value="brightness">Brightness Cycle</option>
+          <option value="sleep">Sleep Display</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <label>Image Path (PNG/JPG/WebP, optional)</label>
+      <input id="fImage" placeholder="C:\path\to\icon.png">
+    </div>
+    <div id="actionExtra"></div>
+    <div class="actions-bar">
+      <button class="primary" style="flex:1" onclick="saveKey()">Save to Deck</button>
+      <button class="danger" onclick="clearKey()">Clear Key</button>
+    </div>
+  </aside>
+</main>
+
+<script>
+let state = null;
+let selectedIdx = 0;
+let tileBust = Date.now();
+
+async function fetchState() {
+  const res = await fetch('/api/state');
+  state = await res.json();
+  tileBust = Date.now();
+  renderAll();
+}
+
+function getActivePage() {
+  if (!state) return null;
+  if (state.folder_stack && state.folder_stack.length > 0) {
+    const fid = state.folder_stack[state.folder_stack.length - 1].toLowerCase();
+    return state.config.folders.find(f => f.id.toLowerCase() === fid) || state.config.pages[0];
+  }
+  return state.config.pages[state.current_page_index] || state.config.pages[0];
+}
+
+function renderAll() {
+  const d = state.device;
+  const pill = document.getElementById('devPill');
+  pill.textContent = d.connected ? `${d.name} (${d.serial} · FW ${d.firmware})` : 'Disconnected';
+  pill.className = 'pill' + (d.connected ? ' ok' : '');
+  document.getElementById('ramPill').textContent = `RAM: ${state.ram_mb.toFixed(1)} MB`;
+  document.getElementById('brightSlider').value = state.brightness;
+  document.getElementById('brightVal').textContent = state.brightness + '%';
+
+  // Page tabs
+  const tabs = document.getElementById('pageTabs');
+  tabs.innerHTML = '';
+  state.config.pages.forEach((p, idx) => {
+    const el = document.createElement('button');
+    el.className = 'tab' + (state.folder_stack.length === 0 && idx === state.current_page_index ? ' active' : '');
+    el.textContent = p.name || `Page ${idx + 1}`;
+    el.onclick = async () => {
+      await fetch('/api/page', { method: 'POST', body: JSON.stringify({ index: idx }) });
+      setTimeout(fetchState, 80);
+    };
+    tabs.appendChild(el);
+  });
+  if (state.folder_stack.length > 0) {
+    const badge = document.createElement('span');
+    badge.className = 'pill';
+    badge.textContent = 'Folder: ' + state.folder_stack.join(' / ');
+    tabs.appendChild(badge);
+  }
+
+  // Deck grid
+  const cols = d.cols || 5;
+  const rows = d.rows || 3;
+  const grid = document.getElementById('deckGrid');
+  grid.style.gridTemplateColumns = `repeat(${cols}, 92px)`;
+  grid.innerHTML = '';
+  for (let i = 0; i < cols * rows; i++) {
+    const btn = document.createElement('button');
+    btn.className = 'key-btn' + (i === selectedIdx ? ' selected' : '');
+    btn.innerHTML = `<img src="/api/tile/${i}?t=${tileBust}" alt="Key ${i}"><span class="key-idx">${i}</span>`;
+    btn.onclick = () => { selectedIdx = i; renderAll(); loadInspector(); };
+    btn.ondblclick = () => pressKey(i);
+    grid.appendChild(btn);
+  }
+  loadInspector();
+}
+
+function loadInspector() {
+  document.getElementById('inspectorTitle').textContent = `Key #${selectedIdx}`;
+  const page = getActivePage();
+  const kc = page ? page.keys.find(k => k.index === selectedIdx) : null;
+  document.getElementById('fTitle').value = kc && kc.title ? kc.title.replace(/\n/g, '\\n') : '';
+  document.getElementById('fBg').value = (kc && kc.bg) || '#12141a';
+  document.getElementById('fWidget').value = (kc && kc.widget) || '';
+  document.getElementById('fIcon').value = (kc && kc.icon) || '';
+  document.getElementById('fImage').value = (kc && kc.image) || '';
+  const act = (kc && kc.action) || { type: 'none' };
+  document.getElementById('fActionType').value = act.type || 'none';
+  renderActionFields(act);
+}
+
+function renderActionFields(act) {
+  const type = document.getElementById('fActionType').value;
+  const box = document.getElementById('actionExtra');
+  act = act || {};
+  if (type === 'hotkey') {
+    const mods = (act.modifiers || []).join(', ');
+    box.innerHTML = `<div class="row2">
+      <div class="field"><label>Modifiers (comma sep)</label><input id="aMods" value="${mods}" placeholder="Win, Shift"></div>
+      <div class="field"><label>Key (e.g. S, D, F5)</label><input id="aKey" value="${act.key || ''}" placeholder="S"></div>
+    </div>`;
+  } else if (type === 'media') {
+    const cur = act.command || 'play_pause';
+    box.innerHTML = `<div class="field"><label>Media Command</label><select id="aMedia">
+      <option value="play_pause" ${cur==='play_pause'?'selected':''}>Play / Pause</option>
+      <option value="mute" ${cur==='mute'?'selected':''}>Mute</option>
+      <option value="volume_up" ${cur==='volume_up'?'selected':''}>Volume Up</option>
+      <option value="volume_down" ${cur==='volume_down'?'selected':''}>Volume Down</option>
+      <option value="next_track" ${cur==='next_track'?'selected':''}>Next Track</option>
+      <option value="prev_track" ${cur==='prev_track'?'selected':''}>Previous Track</option>
+      <option value="stop" ${cur==='stop'?'selected':''}>Stop</option>
+    </select></div>`;
+  } else if (type === 'open') {
+    box.innerHTML = `<div class="field"><label>Executable / File / Folder Path</label><input id="aPath" value="${act.path || ''}" placeholder="notepad"></div>`;
+  } else if (type === 'url') {
+    box.innerHTML = `<div class="field"><label>URL</label><input id="aUrl" value="${act.url || ''}" placeholder="https://github.com"></div>`;
+  } else if (type === 'shell') {
+    box.innerHTML = `<div class="field"><label>PowerShell Command</label><textarea id="aCmd" rows="2">${act.command || ''}</textarea></div>`;
+  } else if (type === 'text') {
+    box.innerHTML = `<div class="field"><label>Text / Emoji to Paste</label><input id="aText" value="${act.text || ''}" placeholder="Hello!"></div>`;
+  } else {
+    box.innerHTML = '';
+  }
+}
+
+function buildActionFromForm() {
+  const type = document.getElementById('fActionType').value;
+  if (type === 'hotkey') {
+    const mods = (document.getElementById('aMods')?.value || '').split(',').map(s => s.trim()).filter(Boolean);
+    const key = (document.getElementById('aKey')?.value || '').trim() || null;
+    return { type: 'hotkey', modifiers: mods, key };
+  }
+  if (type === 'media') return { type: 'media', command: document.getElementById('aMedia').value };
+  if (type === 'open') return { type: 'open', path: document.getElementById('aPath').value };
+  if (type === 'url') return { type: 'url', url: document.getElementById('aUrl').value, open_in_browser: true };
+  if (type === 'shell') return { type: 'shell', command: document.getElementById('aCmd').value };
+  if (type === 'text') return { type: 'text', text: document.getElementById('aText').value, send_enter: false, paste_mode: true };
+  if (type === 'brightness') return { type: 'brightness', mode: 'cycle' };
+  return { type };
+}
+
+async function saveKey() {
+  const page = getActivePage();
+  if (!page) return;
+  const titleVal = document.getElementById('fTitle').value.replace(/\\n/g, '\n');
+  const kc = {
+    index: selectedIdx,
+    title: titleVal || null,
+    bg: document.getElementById('fBg').value,
+    widget: document.getElementById('fWidget').value || null,
+    icon: document.getElementById('fIcon').value || null,
+    image: document.getElementById('fImage').value.trim() || null,
+    action: buildActionFromForm()
+  };
+  page.keys = page.keys.filter(k => k.index !== selectedIdx);
+  page.keys.push(kc);
+  page.keys.sort((a,b) => a.index - b.index);
+  await fetch('/api/config', { method: 'POST', body: JSON.stringify(state.config) });
+  setTimeout(fetchState, 120);
+}
+
+async function clearKey() {
+  const page = getActivePage();
+  if (!page) return;
+  page.keys = page.keys.filter(k => k.index !== selectedIdx);
+  await fetch('/api/config', { method: 'POST', body: JSON.stringify(state.config) });
+  setTimeout(fetchState, 120);
+}
+
+async function pressKey(idx) {
+  await fetch('/api/press/' + idx, { method: 'POST' });
+  setTimeout(fetchState, 120);
+}
+function testPressSelected() { pressKey(selectedIdx); }
+
+document.getElementById('brightSlider').oninput = async (e) => {
+  const v = parseInt(e.target.value, 10);
+  document.getElementById('brightVal').textContent = v + '%';
+  await fetch('/api/brightness', { method: 'POST', body: JSON.stringify({ brightness: v }) });
+};
+
+async function toggleSleep() {
+  await fetch('/api/sleep', { method: 'POST' });
+  setTimeout(fetchState, 100);
+}
+
+async function importElgato() {
+  await fetch('/api/import-elgato', { method: 'POST' });
+  setTimeout(fetchState, 200);
+}
+
+fetchState();
+setInterval(async () => {
+  const res = await fetch('/api/state');
+  const fresh = await res.json();
+  document.getElementById('ramPill').textContent = `RAM: ${fresh.ram_mb.toFixed(1)} MB`;
+}, 3000);
+</script>
+</body>
+</html>

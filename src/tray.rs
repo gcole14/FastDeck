@@ -5,9 +5,10 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
+use eframe::egui::{self, ViewportCommand};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
@@ -23,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::engine::EngineCmd;
-use crate::win_dialogs::WM_FASTDECK_WAKE;
+use crate::win_dialogs::{WM_FASTDECK_WAKE, wake_own_gui_window};
 
 const WM_TRAYICON: u32 = WM_APP + 1;
 
@@ -44,6 +45,7 @@ struct TrayContext {
     web_url: String,
     config_path: PathBuf,
     show_window: Option<Arc<AtomicBool>>,
+    egui_ctx: Option<Arc<Mutex<Option<egui::Context>>>>,
 }
 
 static TRAY_CTX: OnceLock<TrayContext> = OnceLock::new();
@@ -54,12 +56,14 @@ pub fn spawn_tray(
     config_path: PathBuf,
     running: Arc<AtomicBool>,
     show_window: Option<Arc<AtomicBool>>,
+    egui_ctx: Option<Arc<Mutex<Option<egui::Context>>>>,
 ) -> thread::JoinHandle<()> {
     let _ = TRAY_CTX.set(TrayContext {
         tx,
         web_url,
         config_path,
         show_window,
+        egui_ctx,
     });
 
     thread::spawn(move || unsafe {
@@ -128,6 +132,23 @@ pub fn spawn_tray(
     })
 }
 
+fn wake_gui(ctx: &TrayContext) {
+    if let Some(ref flag) = ctx.show_window {
+        flag.store(true, Ordering::SeqCst);
+    }
+    wake_own_gui_window();
+    if let Some(ref holder) = ctx.egui_ctx {
+        if let Ok(guard) = holder.lock() {
+            if let Some(ref egui_ctx) = *guard {
+                egui_ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                egui_ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                egui_ctx.send_viewport_cmd(ViewportCommand::Focus);
+                egui_ctx.request_repaint();
+            }
+        }
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -137,9 +158,7 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_FASTDECK_WAKE => {
             if let Some(ctx) = TRAY_CTX.get() {
-                if let Some(ref flag) = ctx.show_window {
-                    flag.store(true, Ordering::SeqCst);
-                }
+                wake_gui(ctx);
             }
             0
         }
@@ -149,8 +168,8 @@ unsafe extern "system" fn wnd_proc(
                 unsafe { show_context_menu(hwnd) };
             } else if ev == WM_LBUTTONDBLCLK {
                 if let Some(ctx) = TRAY_CTX.get() {
-                    if let Some(ref flag) = ctx.show_window {
-                        flag.store(true, Ordering::SeqCst);
+                    if ctx.show_window.is_some() {
+                        wake_gui(ctx);
                     } else {
                         open_shell(&ctx.web_url);
                     }
@@ -163,9 +182,7 @@ unsafe extern "system" fn wnd_proc(
             if let Some(ctx) = TRAY_CTX.get() {
                 match id {
                     ID_SHOW_WINDOW => {
-                        if let Some(ref flag) = ctx.show_window {
-                            flag.store(true, Ordering::SeqCst);
-                        }
+                        wake_gui(ctx);
                     }
                     ID_OPEN_UI => open_shell(&ctx.web_url),
                     ID_EDIT_CONFIG => open_shell(&ctx.config_path.to_string_lossy()),
@@ -192,6 +209,14 @@ unsafe extern "system" fn wnd_proc(
                     }
                     ID_QUIT => {
                         let _ = ctx.tx.send(EngineCmd::Quit);
+                        if let Some(ref holder) = ctx.egui_ctx {
+                            if let Ok(guard) = holder.lock() {
+                                if let Some(ref egui_ctx) = *guard {
+                                    egui_ctx.send_viewport_cmd(ViewportCommand::Close);
+                                    egui_ctx.request_repaint();
+                                }
+                            }
+                        }
                         unsafe { PostQuitMessage(0) };
                     }
                     _ => {}

@@ -28,6 +28,7 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::config::{ActionConfig, BrightnessOp, MediaCommand};
+use crate::win_dialogs::focus_running_app;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -61,7 +62,15 @@ pub fn execute_action(action: &ActionConfig) -> DeckEffect {
             send_media(*command);
             DeckEffect::None
         }
-        ActionConfig::Open { path, args } => {
+        ActionConfig::Open {
+            path,
+            args,
+            focus_if_running,
+        } => {
+            let has_args = args.as_deref().map(|a| !a.trim().is_empty()).unwrap_or(false);
+            if *focus_if_running && !has_args && focus_running_app(path) {
+                return DeckEffect::None;
+            }
             shell_open(path, args.as_deref());
             DeckEffect::None
         }

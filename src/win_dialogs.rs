@@ -6,7 +6,7 @@ use std::ptr::{null, null_mut};
 
 use image::RgbaImage;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, INVALID_HANDLE_VALUE, RECT,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
@@ -21,7 +21,8 @@ use windows_sys::Win32::System::Registry::{
     RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+    AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess, PROCESS_TERMINATE,
+    TerminateProcess,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -30,8 +31,11 @@ use windows_sys::Win32::UI::Shell::{
     SHFILEINFOW, SHGFI_ICON, SHGFI_ICONLOCATION, SHGFI_LARGEICON, SHGetFileInfoW, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, FindWindowW, GetIconInfo, HICON, ICONINFO, PostMessageW, PrivateExtractIconsW,
-    SW_SHOWNORMAL, WM_APP,
+    AllowSetForegroundWindow, BringWindowToTop, DestroyIcon, FindWindowExW, FindWindowW,
+    GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetIconInfo, GetWindow,
+    GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    HICON, ICONINFO, IsIconic, IsWindowVisible, PostMessageW, PrivateExtractIconsW, SW_RESTORE,
+    SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WM_APP, WS_EX_TOOLWINDOW,
 };
 
 pub const WM_FASTDECK_WAKE: u32 = WM_APP + 2;
@@ -62,7 +66,8 @@ pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(h);
-            // Signal the existing instance's tray window to unhide & focus its GUI
+            // Allow the existing instance to take foreground focus, then wake it
+            AllowSetForegroundWindow(u32::MAX);
             let cls = wide_null("FastDeckTrayWindow");
             let hwnd = FindWindowW(cls.as_ptr(), null());
             if !hwnd.is_null() {
@@ -249,6 +254,184 @@ pub fn set_autostart_enabled(enable: bool) -> Result<(), String> {
         };
         RegCloseKey(hkey);
         res
+    }
+}
+
+/// Immediately unhides, restores, and focuses the current process's main FastDeck GUI window
+/// at the Win32 level (needed because winit/eframe pauses `update()` while hidden).
+pub fn wake_own_gui_window() {
+    let my_pid = std::process::id();
+    unsafe {
+        let mut hwnd = FindWindowExW(null_mut(), null_mut(), null(), null());
+        let mut title_buf = [0u16; 128];
+        let mut class_buf = [0u16; 128];
+        while !hwnd.is_null() {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == my_pid {
+                let clen = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+                let cls = if clen > 0 {
+                    OsString::from_wide(&class_buf[..clen as usize])
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    String::new()
+                };
+                if cls != "FastDeckTrayWindow" {
+                    let tlen =
+                        GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+                    let title = if tlen > 0 {
+                        OsString::from_wide(&title_buf[..tlen as usize])
+                            .to_string_lossy()
+                            .into_owned()
+                    } else {
+                        String::new()
+                    };
+                    if title.starts_with("FastDeck") {
+                        if IsIconic(hwnd) != 0 {
+                            ShowWindow(hwnd, SW_RESTORE);
+                        } else {
+                            ShowWindow(hwnd, SW_SHOW);
+                        }
+                        SetForegroundWindow(hwnd);
+                        return;
+                    }
+                }
+            }
+            hwnd = FindWindowExW(null_mut(), hwnd, null(), null());
+        }
+    }
+}
+
+/// Attempts to find an already-running visible or taskbar-minimized window for `path_or_cmd`
+/// and bring it to the foreground. Returns `true` if a running app window was focused,
+/// or `false` if the app isn't running (or has no visible window, e.g. hidden in tray).
+pub fn focus_running_app(path_or_cmd: &str) -> bool {
+    let raw = path_or_cmd.trim().trim_matches('"');
+    if raw.is_empty() {
+        return false;
+    }
+
+    let Some(exe_name) = resolve_exe_filename(raw) else {
+        return false;
+    };
+
+    let pids = find_process_ids_by_name(&exe_name);
+    if pids.is_empty() {
+        return false;
+    }
+
+    // Collect candidate top-level application windows in Z-order (front-most first)
+    let mut windows = Vec::new();
+    unsafe {
+        let mut hwnd = FindWindowExW(null_mut(), null_mut(), null(), null());
+        while !hwnd.is_null() {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pids.contains(&pid)
+                && IsWindowVisible(hwnd) != 0
+                && GetWindow(hwnd, GW_OWNER).is_null()
+                && GetWindowTextLengthW(hwnd) > 0
+            {
+                let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                if (ex_style & WS_EX_TOOLWINDOW) == 0 {
+                    let mut rc: RECT = zeroed();
+                    let has_area = GetWindowRect(hwnd, &mut rc) != 0
+                        && (rc.right - rc.left) > 40
+                        && (rc.bottom - rc.top) > 40;
+                    if has_area || IsIconic(hwnd) != 0 {
+                        windows.push(hwnd);
+                    }
+                }
+            }
+            hwnd = FindWindowExW(null_mut(), hwnd, null(), null());
+        }
+    }
+
+    if windows.is_empty() {
+        return false;
+    }
+
+    let fg = unsafe { GetForegroundWindow() };
+    // If one of the app's windows is already focused and there are multiple windows,
+    // cycle to the next window; otherwise bring the top-most window to front.
+    let target = if let Some(pos) = windows.iter().position(|&h| h == fg) {
+        if windows.len() > 1 {
+            windows[(pos + 1) % windows.len()]
+        } else {
+            windows[0]
+        }
+    } else {
+        windows[0]
+    };
+
+    bring_window_to_front(target);
+    true
+}
+
+fn resolve_exe_filename(raw: &str) -> Option<String> {
+    let resolved = resolve_target_path(raw).unwrap_or_else(|| raw.to_string());
+    let lower = resolved.to_ascii_lowercase();
+
+    if lower.ends_with(".exe") {
+        return Path::new(&resolved)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string());
+    }
+
+    // For .lnk shortcuts, try resolving their icon/target binary via Shell
+    if lower.ends_with(".lnk") {
+        if let Some((icon_file, _)) = query_shell_icon_location(&resolved) {
+            if icon_file.to_ascii_lowercase().ends_with(".exe") {
+                return Path::new(&icon_file)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+fn bring_window_to_front(hwnd: windows_sys::Win32::Foundation::HWND) {
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+
+        let fg = GetForegroundWindow();
+        if fg == hwnd {
+            return;
+        }
+
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.is_null() {
+            GetWindowThreadProcessId(fg, null_mut())
+        } else {
+            0
+        };
+        let target_tid = GetWindowThreadProcessId(hwnd, null_mut());
+
+        let attached_fg = fg_tid != 0 && fg_tid != cur_tid
+            && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let attached_target = target_tid != 0
+            && target_tid != cur_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+
+        if attached_target {
+            AttachThreadInput(cur_tid, target_tid, 0);
+        }
+        if attached_fg {
+            AttachThreadInput(cur_tid, fg_tid, 0);
+        }
     }
 }
 

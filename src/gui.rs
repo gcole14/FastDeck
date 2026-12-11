@@ -45,6 +45,7 @@ pub fn run_desktop_app(
     tx: Sender<EngineCmd>,
     running: Arc<AtomicBool>,
     show_window_flag: Arc<AtomicBool>,
+    egui_ctx_slot: Arc<Mutex<Option<egui::Context>>>,
     start_minimized: bool,
 ) -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
@@ -70,6 +71,9 @@ pub fn run_desktop_app(
         "FastDeck",
         options,
         Box::new(move |cc| {
+            if let Ok(mut slot) = egui_ctx_slot.lock() {
+                *slot = Some(cc.egui_ctx.clone());
+            }
             configure_fonts(&cc.egui_ctx);
             apply_dark_theme(&cc.egui_ctx);
             Ok(Box::new(FastDeckApp::new(
@@ -195,6 +199,7 @@ struct InspectorDraft {
     media_cmd: MediaCommand,
     open_path: String,
     open_args: String,
+    open_focus_if_running: bool,
     url: String,
     url_open_in_browser: bool,
     shell_cmd: String,
@@ -233,6 +238,7 @@ impl Default for InspectorDraft {
             media_cmd: MediaCommand::PlayPause,
             open_path: String::new(),
             open_args: String::new(),
+            open_focus_if_running: true,
             url: String::new(),
             url_open_in_browser: true,
             shell_cmd: String::new(),
@@ -297,10 +303,15 @@ impl InspectorDraft {
                 d.action_type = "media".into();
                 d.media_cmd = *command;
             }
-            ActionConfig::Open { path, args } => {
+            ActionConfig::Open {
+                path,
+                args,
+                focus_if_running,
+            } => {
                 d.action_type = "open".into();
                 d.open_path = path.clone();
                 d.open_args = args.clone().unwrap_or_default();
+                d.open_focus_if_running = *focus_if_running;
             }
             ActionConfig::Url {
                 url,
@@ -391,6 +402,7 @@ impl InspectorDraft {
                 } else {
                     Some(self.open_args.trim().to_string())
                 },
+                focus_if_running: self.open_focus_if_running,
             },
             "url" => ActionConfig::Url {
                 url: self.url.trim().to_string(),
@@ -2903,6 +2915,11 @@ impl FastDeckApp {
                     egui::TextEdit::singleline(&mut self.draft.open_args)
                         .desired_width(f32::INFINITY),
                 );
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut self.draft.open_focus_if_running,
+                    "Switch to app if already running",
+                );
             }
             "url" => {
                 ui.add_space(10.0);
@@ -3168,6 +3185,7 @@ impl FastDeckApp {
                             action: ActionConfig::Open {
                                 path: String::new(),
                                 args: None,
+                                focus_if_running: true,
                             },
                         });
                     }

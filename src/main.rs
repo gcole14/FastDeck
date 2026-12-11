@@ -168,6 +168,7 @@ fn cmd_gui(args: &[String]) {
     let web_port = cfg.web_port;
     let running = Arc::new(AtomicBool::new(true));
     let show_window_flag = Arc::new(AtomicBool::new(false));
+    let egui_ctx_slot = Arc::new(Mutex::new(None));
     let (tx, rx) = mpsc::channel();
     let shared = make_shared_state(&config_path, &cfg);
 
@@ -188,6 +189,7 @@ fn cmd_gui(args: &[String]) {
             config_path.clone(),
             Arc::clone(&running),
             Some(Arc::clone(&show_window_flag)),
+            Some(Arc::clone(&egui_ctx_slot)),
         );
     }
 
@@ -206,6 +208,7 @@ fn cmd_gui(args: &[String]) {
         tx.clone(),
         Arc::clone(&running),
         show_window_flag,
+        egui_ctx_slot,
         start_minimized,
     ) {
         let msg = format!("[fastdeck] Desktop GUI error: {e}\n");
@@ -250,6 +253,7 @@ fn cmd_daemon(args: &[String]) {
             url,
             config_path.clone(),
             Arc::clone(&running),
+            None,
             None,
         );
     }

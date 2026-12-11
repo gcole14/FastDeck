@@ -271,7 +271,11 @@ fn parse_action_key(
             if path.is_empty() {
                 ActionConfig::None
             } else {
-                ActionConfig::Open { path, args: None }
+                ActionConfig::Open {
+                    path,
+                    args: None,
+                    focus_if_running: true,
+                }
             }
         }
         "com.elgato.streamdeck.system.multimedia" => {

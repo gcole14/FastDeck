@@ -93,6 +93,8 @@ pub enum ActionConfig {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         args: Option<String>,
+        #[serde(default = "default_true")]
+        focus_if_running: bool,
     },
     /// Open a URL in browser (or silent HTTP GET if open_in_browser == false)
     Url {

@@ -20,6 +20,7 @@ const ICON_LEAVE_CALL: &[u8] = include_bytes!("../assets/discord/leave_call.png"
 const ICON_SOUNDBOARD: &[u8] = include_bytes!("../assets/discord/soundboard.png");
 const ICON_SETTINGS: &[u8] = include_bytes!("../assets/discord/settings.png");
 const ICON_HOME: &[u8] = include_bytes!("../assets/discord/home.png");
+const ICON_SLEEP: &[u8] = include_bytes!("../assets/sleep.png");
 
 static BOLD_FONT: LazyLock<Option<FontVec>> = LazyLock::new(load_system_font);
 
@@ -32,6 +33,7 @@ struct DiscordIcons {
     soundboard: RgbaImage,
     settings: RgbaImage,
     home: RgbaImage,
+    sleep: RgbaImage,
 }
 
 fn decode_png(bytes: &[u8]) -> RgbaImage {
@@ -49,9 +51,10 @@ static DISCORD_ICONS: LazyLock<DiscordIcons> = LazyLock::new(|| DiscordIcons {
     soundboard: decode_png(ICON_SOUNDBOARD),
     settings: decode_png(ICON_SETTINGS),
     home: decode_png(ICON_HOME),
+    sleep: decode_png(ICON_SLEEP),
 });
 
-/// Returns a bundled Discord icon RGBA image for built-in icon names (`discord_home`, etc.).
+/// Returns a bundled icon RGBA image for built-in PNG icon names (`discord_*`, `sleep`).
 pub fn bundled_discord_icon(name: &str) -> Option<&'static RgbaImage> {
     let icons = &*DISCORD_ICONS;
     match name {
@@ -63,6 +66,7 @@ pub fn bundled_discord_icon(name: &str) -> Option<&'static RgbaImage> {
         "discord_soundboard" => Some(&icons.soundboard),
         "discord_settings" => Some(&icons.settings),
         "discord_home" => Some(&icons.home),
+        "sleep" => Some(&icons.sleep),
         _ => None,
     }
 }

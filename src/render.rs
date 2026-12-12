@@ -809,7 +809,7 @@ fn draw_builtin_icon(canvas: &mut RgbImage, name: &str, has_title: bool) {
         "sleep" => {
             let bg = canvas.get_pixel(0, 0).0;
             draw_circle(canvas, cx, cy, 12, white, true);
-            draw_circle(canvas, cx + 5, cy - 4, 10, bg, true);
+            draw_circle(canvas, cx - 5, cy - 4, 10, bg, true);
         }
         "web" => {
             draw_circle(canvas, cx, cy, 12, white, false);

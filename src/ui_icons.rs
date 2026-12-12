@@ -135,22 +135,50 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stro
             }
         }
         Icon::Moon => {
-            // Crescent moon using two arcs
-            let mut pts = Vec::with_capacity(28);
-            let outer_r = 8.0 * u;
-            for i in 0..=14 {
-                let t = i as f32 / 14.0;
-                let a = -0.35 * std::f32::consts::PI + t * 1.35 * std::f32::consts::PI;
-                pts.push(c + vec2(a.cos(), a.sin()) * outer_r);
+            // Solid crescent moon matching assets/sleep.png (opening upper-left, body lower-right)
+            // Computed from the exact intersection of outer circle (center c, R) and cutout circle (center ic, r).
+            let outer_r = 8.4 * u;
+            let dx = -3.9 * u;
+            let dy = -3.3 * u;
+            let dist = dx.hypot(dy);
+            let inner_r = 7.2 * u;
+            let ic = c + vec2(dx, dy);
+
+            let phi = dy.atan2(dx); // angle from outer center to inner center (~ -140 deg, upper-left)
+            let cos_a = ((outer_r * outer_r + dist * dist - inner_r * inner_r)
+                / (2.0 * outer_r * dist))
+                .clamp(-1.0, 1.0);
+            let alpha = cos_a.acos();
+            let cos_b = ((inner_r * inner_r + dist * dist - outer_r * outer_r)
+                / (2.0 * inner_r * dist))
+                .clamp(-1.0, 1.0);
+            let beta = cos_b.acos();
+
+            // Outer long arc wraps around lower-right from (phi + alpha) to (phi - alpha + TAU)
+            let out_start = phi + alpha;
+            let out_end = phi - alpha + TAU;
+            // Inner short arc connects the exact same two tips along the cutout circle
+            let phi_rev = (-dy).atan2(-dx);
+            let in_start = phi_rev - beta;
+            let in_end = phi_rev + beta;
+
+            let steps = 28usize;
+            let mut mesh = egui::Mesh::default();
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let oa = out_start + t * (out_end - out_start);
+                let ia = in_start + t * (in_end - in_start);
+                let po = c + vec2(oa.cos(), oa.sin()) * outer_r;
+                let pi = ic + vec2(ia.cos(), ia.sin()) * inner_r;
+                mesh.colored_vertex(po, color);
+                mesh.colored_vertex(pi, color);
+                if i > 0 {
+                    let base = (i as u32) * 2;
+                    mesh.add_triangle(base - 2, base - 1, base);
+                    mesh.add_triangle(base - 1, base + 1, base);
+                }
             }
-            let inner_c = c + vec2(3.4 * u, -2.8 * u);
-            let inner_r = 6.5 * u;
-            for i in (0..=12).rev() {
-                let t = i as f32 / 12.0;
-                let a = 0.05 * std::f32::consts::PI + t * 0.88 * std::f32::consts::PI;
-                pts.push(inner_c + vec2(a.cos(), a.sin()) * inner_r);
-            }
-            painter.add(egui::Shape::closed_line(pts, st));
+            painter.add(egui::Shape::mesh(mesh));
         }
         Icon::Refresh => {
             let r = 7.4 * u;

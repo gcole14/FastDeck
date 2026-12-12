@@ -83,6 +83,7 @@ pub enum Icon {
     MoveArrows,
     MouseClick,
     MouseDouble,
+    Bolt,
 }
 
 impl Icon {
@@ -475,6 +476,17 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stro
             painter.line_segment([p(7.5, 11.2), p(18.0, 11.2)], st);
             painter.line_segment([p(4.2, 6.5), p(6.2, 8.2)], st);
             painter.line_segment([p(5.8, 3.6), p(7.4, 5.6)], st);
+        }
+        Icon::Bolt => {
+            let pts = vec![
+                p(13.5, 3.0),
+                p(5.8, 13.0),
+                p(11.6, 13.0),
+                p(10.5, 21.0),
+                p(18.2, 11.0),
+                p(12.4, 11.0),
+            ];
+            painter.add(egui::Shape::closed_line(pts, st));
         }
     }
 }

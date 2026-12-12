@@ -14,10 +14,14 @@ pub struct DeckConfig {
     pub sleep_timeout_secs: u32,
     #[serde(default = "default_web_port")]
     pub web_port: u16,
+    #[serde(default = "default_true")]
+    pub dynamic_auto_switch: bool,
     #[serde(default)]
     pub pages: Vec<PageConfig>,
     #[serde(default)]
     pub folders: Vec<PageConfig>,
+    #[serde(default = "default_dynamic_pages")]
+    pub dynamic_pages: Vec<DynamicPageConfig>,
 }
 
 fn default_brightness() -> u8 {
@@ -35,6 +39,98 @@ pub struct PageConfig {
     pub name: String,
     #[serde(default)]
     pub keys: Vec<KeyConfig>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DynamicMatchMode {
+    /// Activate when a matching process owns the active foreground window
+    #[default]
+    Foreground,
+    /// Activate whenever a matching process is running (even if alt-tabbed)
+    Running,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DynamicPageConfig {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// Executable filenames to match (case-insensitive, e.g. ["Discord.exe"])
+    #[serde(default)]
+    pub match_processes: Vec<String>,
+    /// Optional window title substrings to match (case-insensitive)
+    #[serde(default)]
+    pub match_titles: Vec<String>,
+    /// Whether this dynamic page auto-activates when matched
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Foreground window match vs background running process match
+    #[serde(default)]
+    pub match_mode: DynamicMatchMode,
+    /// Higher priority wins if multiple dynamic pages match at once
+    #[serde(default)]
+    pub priority: i32,
+    /// Optional built-in profile preset ("discord", "league")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub keys: Vec<KeyConfig>,
+}
+
+impl DynamicPageConfig {
+    pub fn display_name(&self) -> String {
+        if self.name.trim().is_empty() {
+            self.id.clone()
+        } else {
+            self.name.clone()
+        }
+    }
+
+    pub fn matches(
+        &self,
+        fg_exe_lower: Option<&str>,
+        fg_title_lower: Option<&str>,
+        running_lower: &[String],
+    ) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let has_proc_rules = self.match_processes.iter().any(|p| !p.trim().is_empty());
+        let has_title_rules = self.match_titles.iter().any(|t| !t.trim().is_empty());
+        if !has_proc_rules && !has_title_rules {
+            return false;
+        }
+
+        let proc_match = if has_proc_rules {
+            match self.match_mode {
+                DynamicMatchMode::Foreground => fg_exe_lower.is_some_and(|fg| {
+                    self.match_processes
+                        .iter()
+                        .any(|p| !p.trim().is_empty() && fg.eq_ignore_ascii_case(p.trim()))
+                }),
+                DynamicMatchMode::Running => self.match_processes.iter().any(|p| {
+                    let needle = p.trim().to_ascii_lowercase();
+                    !needle.is_empty() && running_lower.iter().any(|r| r == &needle)
+                }),
+            }
+        } else {
+            false
+        };
+
+        let title_match = if has_title_rules {
+            fg_title_lower.is_some_and(|title| {
+                self.match_titles.iter().any(|t| {
+                    let needle = t.trim().to_ascii_lowercase();
+                    !needle.is_empty() && title.contains(&needle)
+                })
+            })
+        } else {
+            false
+        };
+
+        proc_match || title_match
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +151,12 @@ pub struct KeyConfig {
     pub image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::usage::is_default")]
+    pub usage: crate::usage::UsageOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::netmon::is_default")]
+    pub net: crate::netmon::NetworkOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widget: Option<WidgetKind>,
     #[serde(default)]
@@ -66,8 +168,162 @@ pub struct KeyConfig {
 pub enum WidgetKind {
     Clock,
     Cpu,
+    Gpu,
     Ram,
+    Ping,
+    Download,
+    Upload,
     Timer,
+    Codex,
+    Claude,
+    Antigravity,
+    // Discord dynamic widgets
+    DiscordMute,
+    DiscordDeafen,
+    DiscordScreenShare,
+    DiscordLeaveCall,
+    DiscordSoundboard,
+    DiscordStatus,
+    // League of Legends dynamic widgets
+    LolObjectives,
+    LolDragon,
+    LolBaron,
+    LolNexus,
+    LolInhibitors,
+    LolCs,
+    LolGold,
+    LolKda,
+    LolAllyTeam,
+    LolEnemyTeam,
+    LolAlly0,
+    LolAlly1,
+    LolAlly2,
+    LolAlly3,
+    LolAlly4,
+    LolEnemy0,
+    LolEnemy1,
+    LolEnemy2,
+    LolEnemy3,
+    LolEnemy4,
+}
+
+impl WidgetKind {
+    pub fn sys_metric(self) -> Option<crate::render::liquid::SysMetric> {
+        use crate::render::liquid::SysMetric;
+        match self {
+            Self::Cpu => Some(SysMetric::Cpu),
+            Self::Gpu => Some(SysMetric::Gpu),
+            Self::Ram => Some(SysMetric::Ram),
+            _ => None,
+        }
+    }
+
+    pub fn net_metric(self) -> Option<crate::render::liquid::NetMetric> {
+        use crate::render::liquid::NetMetric;
+        match self {
+            Self::Ping => Some(NetMetric::Ping),
+            Self::Download => Some(NetMetric::Download),
+            Self::Upload => Some(NetMetric::Upload),
+            _ => None,
+        }
+    }
+
+    pub fn is_discord(self) -> bool {
+        matches!(
+            self,
+            Self::DiscordMute
+                | Self::DiscordDeafen
+                | Self::DiscordScreenShare
+                | Self::DiscordLeaveCall
+                | Self::DiscordSoundboard
+                | Self::DiscordStatus
+        )
+    }
+
+    pub fn is_lol(self) -> bool {
+        matches!(
+            self,
+            Self::LolObjectives
+                | Self::LolDragon
+                | Self::LolBaron
+                | Self::LolNexus
+                | Self::LolInhibitors
+                | Self::LolCs
+                | Self::LolGold
+                | Self::LolKda
+                | Self::LolAllyTeam
+                | Self::LolEnemyTeam
+                | Self::LolAlly0
+                | Self::LolAlly1
+                | Self::LolAlly2
+                | Self::LolAlly3
+                | Self::LolAlly4
+                | Self::LolEnemy0
+                | Self::LolEnemy1
+                | Self::LolEnemy2
+                | Self::LolEnemy3
+                | Self::LolEnemy4
+        )
+    }
+
+    /// Returns `Some((is_enemy, slot_index_0_to_4))` for individual LoL champion timer widgets.
+    pub fn lol_player_slot(self) -> Option<(bool, usize)> {
+        match self {
+            Self::LolAlly0 => Some((false, 0)),
+            Self::LolAlly1 => Some((false, 1)),
+            Self::LolAlly2 => Some((false, 2)),
+            Self::LolAlly3 => Some((false, 3)),
+            Self::LolAlly4 => Some((false, 4)),
+            Self::LolEnemy0 => Some((true, 0)),
+            Self::LolEnemy1 => Some((true, 1)),
+            Self::LolEnemy2 => Some((true, 2)),
+            Self::LolEnemy3 => Some((true, 3)),
+            Self::LolEnemy4 => Some((true, 4)),
+            _ => None,
+        }
+    }
+
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude",
+            Self::Antigravity => "Antigravity (Gemini)",
+            Self::Cpu => "CPU",
+            Self::Gpu => "GPU",
+            Self::Ram => "RAM",
+            Self::Ping => "Ping",
+            Self::Download => "Download Speed",
+            Self::Upload => "Upload Speed",
+            Self::Clock => "Clock",
+            Self::Timer => "Stopwatch Timer",
+            Self::DiscordMute => "Discord: Mute Mic",
+            Self::DiscordDeafen => "Discord: Deafen",
+            Self::DiscordScreenShare => "Discord: Screen Share",
+            Self::DiscordLeaveCall => "Discord: Leave Call",
+            Self::DiscordSoundboard => "Discord: Soundboard",
+            Self::DiscordStatus => "Discord: Voice Status",
+            Self::LolObjectives => "LoL: Objectives (Drag/Baron)",
+            Self::LolDragon => "LoL: Dragon / Elder",
+            Self::LolBaron => "LoL: Baron / Herald",
+            Self::LolNexus => "LoL: Nexus & Turrets",
+            Self::LolInhibitors => "LoL: Inhibitors",
+            Self::LolCs => "LoL: CS & CS/min",
+            Self::LolGold => "LoL: Current Gold",
+            Self::LolKda => "LoL: KDA & Level",
+            Self::LolAllyTeam => "LoL: Ally Team Overview",
+            Self::LolEnemyTeam => "LoL: Enemy Team Overview",
+            Self::LolAlly0 => "LoL: Ally 1 (TOP)",
+            Self::LolAlly1 => "LoL: Ally 2 (JNG)",
+            Self::LolAlly2 => "LoL: Ally 3 (MID)",
+            Self::LolAlly3 => "LoL: Ally 4 (BOT)",
+            Self::LolAlly4 => "LoL: Ally 5 (SUP)",
+            Self::LolEnemy0 => "LoL: Enemy 1 (TOP)",
+            Self::LolEnemy1 => "LoL: Enemy 2 (JNG)",
+            Self::LolEnemy2 => "LoL: Enemy 3 (MID)",
+            Self::LolEnemy3 => "LoL: Enemy 4 (BOT)",
+            Self::LolEnemy4 => "LoL: Enemy 5 (SUP)",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -246,7 +502,241 @@ impl KeyConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageTarget {
+    Page(usize),
+    Folder(String),
+    Dynamic(String),
+}
+
 impl DeckConfig {
+    #[allow(dead_code)]
+    pub fn page_mut(&mut self, target: &PageTarget) -> Option<&mut PageConfig> {
+        match target {
+            PageTarget::Page(idx) => self.pages.get_mut(*idx),
+            PageTarget::Folder(fid) => self
+                .folders
+                .iter_mut()
+                .find(|f| f.id.eq_ignore_ascii_case(fid)),
+            PageTarget::Dynamic(_) => None,
+        }
+    }
+
+    pub fn page_ref(&self, target: &PageTarget) -> Option<&PageConfig> {
+        match target {
+            PageTarget::Page(idx) => self.pages.get(*idx),
+            PageTarget::Folder(fid) => self
+                .folders
+                .iter()
+                .find(|f| f.id.eq_ignore_ascii_case(fid)),
+            PageTarget::Dynamic(_) => None,
+        }
+    }
+
+    pub fn dynamic_page_ref(&self, id: &str) -> Option<&DynamicPageConfig> {
+        self.dynamic_pages
+            .iter()
+            .find(|d| d.id.eq_ignore_ascii_case(id))
+    }
+
+    pub fn dynamic_page_mut(&mut self, id: &str) -> Option<&mut DynamicPageConfig> {
+        self.dynamic_pages
+            .iter_mut()
+            .find(|d| d.id.eq_ignore_ascii_case(id))
+    }
+
+    pub fn keys_ref(&self, target: &PageTarget) -> Option<&[KeyConfig]> {
+        match target {
+            PageTarget::Page(idx) => self.pages.get(*idx).map(|p| p.keys.as_slice()),
+            PageTarget::Folder(fid) => self
+                .folders
+                .iter()
+                .find(|f| f.id.eq_ignore_ascii_case(fid))
+                .map(|f| f.keys.as_slice()),
+            PageTarget::Dynamic(did) => self
+                .dynamic_page_ref(did)
+                .map(|d| d.keys.as_slice()),
+        }
+    }
+
+    pub fn keys_mut(&mut self, target: &PageTarget) -> Option<&mut Vec<KeyConfig>> {
+        match target {
+            PageTarget::Page(idx) => self.pages.get_mut(*idx).map(|p| &mut p.keys),
+            PageTarget::Folder(fid) => self
+                .folders
+                .iter_mut()
+                .find(|f| f.id.eq_ignore_ascii_case(fid))
+                .map(|f| &mut f.keys),
+            PageTarget::Dynamic(did) => self
+                .dynamic_page_mut(did)
+                .map(|d| &mut d.keys),
+        }
+    }
+
+    /// Finds the highest-priority enabled Dynamic Page matching the current foreground/running apps.
+    pub fn find_matching_dynamic_page(
+        &self,
+        fg_exe_lower: Option<&str>,
+        fg_title_lower: Option<&str>,
+        running_lower: &[String],
+    ) -> Option<&DynamicPageConfig> {
+        if !self.dynamic_auto_switch {
+            return None;
+        }
+        self.dynamic_pages
+            .iter()
+            .filter(|d| d.matches(fg_exe_lower, fg_title_lower, running_lower))
+            .max_by_key(|d| d.priority)
+    }
+
+    pub fn page_display_name(&self, target: &PageTarget) -> String {
+        match target {
+            PageTarget::Page(idx) => self
+                .pages
+                .get(*idx)
+                .map(|p| {
+                    if p.name.is_empty() {
+                        if *idx == 0 {
+                            "Home".into()
+                        } else {
+                            format!("Page {}", idx + 1)
+                        }
+                    } else {
+                        p.name.clone()
+                    }
+                })
+                .unwrap_or_else(|| format!("Page {}", idx + 1)),
+            PageTarget::Folder(fid) => self
+                .folders
+                .iter()
+                .find(|f| f.id.eq_ignore_ascii_case(fid))
+                .map(|f| {
+                    if f.name.is_empty() {
+                        f.id.clone()
+                    } else {
+                        f.name.clone()
+                    }
+                })
+                .unwrap_or_else(|| fid.clone()),
+            PageTarget::Dynamic(did) => self
+                .dynamic_page_ref(did)
+                .map(DynamicPageConfig::display_name)
+                .unwrap_or_else(|| did.clone()),
+        }
+    }
+
+    /// Moves key at `src_idx` from `src` into the first empty slot (`0..key_count`) on `dst`.
+    /// Returns `Ok(dest_slot)` on success, or `Err(reason)` leaving config unchanged.
+    pub fn move_key_to_first_empty(
+        &mut self,
+        src: &PageTarget,
+        src_idx: usize,
+        dst: &PageTarget,
+        key_count: usize,
+    ) -> Result<usize, &'static str> {
+        if src == dst {
+            return Err("Source and destination are the same");
+        }
+        let has_src = self
+            .keys_ref(src)
+            .is_some_and(|keys| keys.iter().any(|k| k.index == src_idx));
+        if !has_src {
+            return Err("Source key is empty");
+        }
+        let dst_slot = {
+            let dst_keys = self.keys_ref(dst).ok_or("Destination page not found")?;
+            (0..key_count)
+                .find(|slot| !dst_keys.iter().any(|k| k.index == *slot))
+                .ok_or("Destination page is full")?
+        };
+        let mut key = {
+            let src_keys = self.keys_mut(src).ok_or("Source page not found")?;
+            let pos = src_keys
+                .iter()
+                .position(|k| k.index == src_idx)
+                .ok_or("Source key is empty")?;
+            src_keys.remove(pos)
+        };
+        key.index = dst_slot;
+        let dst_keys = self.keys_mut(dst).ok_or("Destination page not found")?;
+        dst_keys.push(key);
+        dst_keys.sort_by_key(|k| k.index);
+        Ok(dst_slot)
+    }
+
+    /// Moves key at `src_idx` on `src` to exact slot `dst_idx` on `dst`.
+    /// If `dst_idx` is already occupied on `dst`, swaps the two keys across pages.
+    /// Returns `Ok(swapped)` where `swapped` is `true` if a key was swapped back to `src`.
+    pub fn move_or_swap_key_across(
+        &mut self,
+        src: &PageTarget,
+        src_idx: usize,
+        dst: &PageTarget,
+        dst_idx: usize,
+    ) -> Result<bool, &'static str> {
+        if src == dst {
+            if src_idx == dst_idx {
+                return Ok(false);
+            }
+            let keys = self.keys_mut(src).ok_or("Page not found")?;
+            let ka = keys.iter().find(|k| k.index == src_idx).cloned();
+            let kb = keys.iter().find(|k| k.index == dst_idx).cloned();
+            let swapped = ka.is_some() && kb.is_some();
+            keys.retain(|k| k.index != src_idx && k.index != dst_idx);
+            if let Some(mut k) = ka {
+                k.index = dst_idx;
+                keys.push(k);
+            }
+            if let Some(mut k) = kb {
+                k.index = src_idx;
+                keys.push(k);
+            }
+            keys.sort_by_key(|k| k.index);
+            return Ok(swapped);
+        }
+
+        let has_src = self
+            .keys_ref(src)
+            .is_some_and(|keys| keys.iter().any(|k| k.index == src_idx));
+        if !has_src {
+            return Err("Source key is empty");
+        }
+        if self.keys_ref(dst).is_none() {
+            return Err("Destination page not found");
+        }
+
+        let mut src_key = {
+            let src_keys = self.keys_mut(src).ok_or("Source page not found")?;
+            let pos = src_keys
+                .iter()
+                .position(|k| k.index == src_idx)
+                .ok_or("Source key is empty")?;
+            src_keys.remove(pos)
+        };
+        let dst_existing = {
+            let dst_keys = self.keys_mut(dst).ok_or("Destination page not found")?;
+            let existing = dst_keys
+                .iter()
+                .position(|k| k.index == dst_idx)
+                .map(|pos| dst_keys.remove(pos));
+            src_key.index = dst_idx;
+            dst_keys.push(src_key);
+            dst_keys.sort_by_key(|k| k.index);
+            existing
+        };
+        let swapped = if let Some(mut back_key) = dst_existing {
+            back_key.index = src_idx;
+            if let Some(src_keys) = self.keys_mut(src) {
+                src_keys.push(back_key);
+                src_keys.sort_by_key(|k| k.index);
+            }
+            true
+        } else {
+            false
+        };
+        Ok(swapped)
+    }
+
     pub fn load_toml(path: &Path) -> io::Result<Self> {
         let text = fs::read_to_string(path)?;
         toml::from_str(&text)
@@ -278,6 +768,9 @@ impl DeckConfig {
             bg: Some("#1f1f23".into()),
             image: None,
             icon: Some(icon.into()),
+            usage: Default::default(),
+            gpu: None,
+            net: Default::default(),
             widget,
             action,
         };
@@ -288,6 +781,7 @@ impl DeckConfig {
             brightness: 100,
             sleep_timeout_secs: 0,
             web_port: 47321,
+            dynamic_auto_switch: true,
             pages: vec![
                 PageConfig {
                     id: "home".into(),
@@ -408,6 +902,416 @@ impl DeckConfig {
                     keys: vec![back_key()],
                 },
             ],
+            dynamic_pages: default_dynamic_pages(),
         }
+    }
+}
+
+pub fn default_dynamic_pages() -> Vec<DynamicPageConfig> {
+    vec![
+        preset_discord_dynamic_page(),
+        preset_league_dynamic_page(),
+    ]
+}
+
+fn make_dynamic_key(
+    index: usize,
+    title: Option<&str>,
+    bg: &str,
+    icon: Option<&str>,
+    widget: Option<WidgetKind>,
+    action: ActionConfig,
+) -> KeyConfig {
+    KeyConfig {
+        index,
+        title: title.map(|s| s.to_string()),
+        title_color: Some("#ffffff".into()),
+        title_align: Some("bottom".into()),
+        font_size: Some(12.0),
+        bg: Some(bg.into()),
+        image: None,
+        icon: icon.map(|s| s.to_string()),
+        usage: Default::default(),
+        gpu: None,
+        net: Default::default(),
+        widget,
+        action,
+    }
+}
+
+pub fn preset_discord_dynamic_page() -> DynamicPageConfig {
+    DynamicPageConfig {
+        id: "dynamic-discord".into(),
+        name: "Discord".into(),
+        match_processes: vec![
+            "Discord.exe".into(),
+            "DiscordPTB.exe".into(),
+            "DiscordCanary.exe".into(),
+        ],
+        match_titles: vec!["Discord".into()],
+        enabled: true,
+        match_mode: DynamicMatchMode::Foreground,
+        priority: 10,
+        preset: Some("discord".into()),
+        keys: vec![
+            make_dynamic_key(
+                0,
+                Some("Home"),
+                "#0e1016",
+                Some("discord_home"),
+                None,
+                ActionConfig::Back,
+            ),
+            make_dynamic_key(
+                1,
+                Some("Mute"),
+                "#0e1016",
+                None,
+                Some(WidgetKind::DiscordMute),
+                ActionConfig::Hotkey {
+                    modifiers: vec!["Ctrl".into(), "Shift".into()],
+                    key: Some("M".into()),
+                    vk: None,
+                },
+            ),
+            make_dynamic_key(
+                2,
+                Some("Deafen"),
+                "#0e1016",
+                None,
+                Some(WidgetKind::DiscordDeafen),
+                ActionConfig::Hotkey {
+                    modifiers: vec!["Ctrl".into(), "Shift".into()],
+                    key: Some("D".into()),
+                    vk: None,
+                },
+            ),
+            make_dynamic_key(
+                3,
+                Some("Share"),
+                "#0e1016",
+                None,
+                Some(WidgetKind::DiscordScreenShare),
+                ActionConfig::Hotkey {
+                    modifiers: vec!["Ctrl".into(), "Shift".into()],
+                    key: Some("S".into()),
+                    vk: None,
+                },
+            ),
+            make_dynamic_key(
+                4,
+                Some("Leave"),
+                "#0e1016",
+                None,
+                Some(WidgetKind::DiscordLeaveCall),
+                ActionConfig::Hotkey {
+                    modifiers: vec!["Ctrl".into(), "Shift".into()],
+                    key: Some("E".into()),
+                    vk: None,
+                },
+            ),
+            make_dynamic_key(
+                5,
+                Some("Voice"),
+                "#0e1016",
+                None,
+                Some(WidgetKind::DiscordStatus),
+                ActionConfig::None,
+            ),
+            make_dynamic_key(
+                6,
+                Some("Soundboard"),
+                "#0e1016",
+                None,
+                Some(WidgetKind::DiscordSoundboard),
+                ActionConfig::Hotkey {
+                    modifiers: vec!["Ctrl".into(), "Shift".into()],
+                    key: Some("B".into()),
+                    vk: None,
+                },
+            ),
+            make_dynamic_key(
+                7,
+                Some("Settings"),
+                "#0e1016",
+                Some("discord_settings"),
+                None,
+                ActionConfig::Hotkey {
+                    modifiers: vec!["Ctrl".into()],
+                    key: Some("Comma".into()),
+                    vk: None,
+                },
+            ),
+            make_dynamic_key(
+                10,
+                Some("Vol -"),
+                "#181b22",
+                Some("vol_down"),
+                None,
+                ActionConfig::Media {
+                    command: MediaCommand::VolumeDown,
+                },
+            ),
+            make_dynamic_key(
+                11,
+                Some("Vol +"),
+                "#181b22",
+                Some("vol_up"),
+                None,
+                ActionConfig::Media {
+                    command: MediaCommand::VolumeUp,
+                },
+            ),
+            make_dynamic_key(
+                12,
+                Some("Play/Pause"),
+                "#181b22",
+                Some("play_pause"),
+                None,
+                ActionConfig::Media {
+                    command: MediaCommand::PlayPause,
+                },
+            ),
+            make_dynamic_key(
+                14,
+                Some("Clock"),
+                "#0e1016",
+                Some("clock"),
+                Some(WidgetKind::Clock),
+                ActionConfig::None,
+            ),
+        ],
+    }
+}
+
+pub fn preset_league_dynamic_page() -> DynamicPageConfig {
+    let mut keys = Vec::with_capacity(15);
+    // Row 0 (Keys 0-4): Enemy team death timers + small ultimate timers
+    for (slot, widget) in [
+        WidgetKind::LolEnemy0,
+        WidgetKind::LolEnemy1,
+        WidgetKind::LolEnemy2,
+        WidgetKind::LolEnemy3,
+        WidgetKind::LolEnemy4,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        keys.push(make_dynamic_key(
+            slot,
+            None,
+            "#0e1016",
+            None,
+            Some(widget),
+            ActionConfig::None,
+        ));
+    }
+    // Row 1 (Keys 5-9): Ally team death timers + small ultimate timers
+    for (slot, widget) in [
+        WidgetKind::LolAlly0,
+        WidgetKind::LolAlly1,
+        WidgetKind::LolAlly2,
+        WidgetKind::LolAlly3,
+        WidgetKind::LolAlly4,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        keys.push(make_dynamic_key(
+            5 + slot,
+            None,
+            "#0e1016",
+            None,
+            Some(widget),
+            ActionConfig::None,
+        ));
+    }
+    // Row 2 (Keys 10-14): Objectives, Nexus, Inhibitors, CS, Current Gold
+    keys.push(make_dynamic_key(
+        10,
+        None,
+        "#0e1016",
+        None,
+        Some(WidgetKind::LolObjectives),
+        ActionConfig::None,
+    ));
+    keys.push(make_dynamic_key(
+        11,
+        None,
+        "#0e1016",
+        None,
+        Some(WidgetKind::LolNexus),
+        ActionConfig::None,
+    ));
+    keys.push(make_dynamic_key(
+        12,
+        None,
+        "#0e1016",
+        None,
+        Some(WidgetKind::LolInhibitors),
+        ActionConfig::None,
+    ));
+    keys.push(make_dynamic_key(
+        13,
+        None,
+        "#0e1016",
+        None,
+        Some(WidgetKind::LolCs),
+        ActionConfig::None,
+    ));
+    keys.push(make_dynamic_key(
+        14,
+        None,
+        "#0e1016",
+        None,
+        Some(WidgetKind::LolGold),
+        ActionConfig::None,
+    ));
+
+    DynamicPageConfig {
+        id: "dynamic-league".into(),
+        name: "League of Legends".into(),
+        match_processes: vec!["League of Legends.exe".into()],
+        match_titles: vec!["League of Legends (TM) Client".into()],
+        enabled: true,
+        match_mode: DynamicMatchMode::Running,
+        priority: 50,
+        preset: Some("league".into()),
+        keys,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_key_to_other_page_and_folder() {
+        let mut cfg = DeckConfig::default_demo();
+        // Page 0 has key 6 ("CPU"); Page 1 has key 0 ("Prev page") occupied.
+        let slot = cfg
+            .move_key_to_first_empty(&PageTarget::Page(0), 6, &PageTarget::Page(1), 15)
+            .expect("move should succeed");
+        assert_eq!(slot, 1, "should skip occupied slot 0 on Page 2");
+        assert!(cfg.pages[0].keys.iter().all(|k| k.index != 6));
+        assert_eq!(
+            cfg.pages[1]
+                .keys
+                .iter()
+                .find(|k| k.index == 1)
+                .and_then(|k| k.widget),
+            Some(WidgetKind::Cpu)
+        );
+
+        // Move from Page 1 into folder "tools" (slot 0 has Back -> lands on slot 1)
+        let fslot = cfg
+            .move_key_to_first_empty(
+                &PageTarget::Page(1),
+                1,
+                &PageTarget::Folder("tools".into()),
+                15,
+            )
+            .expect("move to folder should succeed");
+        assert_eq!(fslot, 1);
+        let tools = cfg.page_ref(&PageTarget::Folder("tools".into())).unwrap();
+        assert_eq!(
+            tools.keys.iter().find(|k| k.index == 1).and_then(|k| k.widget),
+            Some(WidgetKind::Cpu)
+        );
+    }
+
+    #[test]
+    fn move_to_full_page_preserves_source() {
+        let mut cfg = DeckConfig::default_demo();
+        // Fill Page 1 slots 0..2 with key_count=2
+        let mut extra = cfg.pages[0].keys[0].clone();
+        extra.index = 1;
+        cfg.pages[1].keys.push(extra);
+        let err = cfg
+            .move_key_to_first_empty(&PageTarget::Page(0), 5, &PageTarget::Page(1), 2)
+            .unwrap_err();
+        assert!(err.contains("full"));
+        assert!(cfg.pages[0].keys.iter().any(|k| k.index == 5));
+    }
+
+    #[test]
+    fn move_or_swap_across_pages_exact_slot() {
+        let mut cfg = DeckConfig::default_demo();
+        // Swap Home key 5 (Clock) with Page 2 key 0 (Prev page)
+        let swapped = cfg
+            .move_or_swap_key_across(&PageTarget::Page(0), 5, &PageTarget::Page(1), 0)
+            .expect("swap should succeed");
+        assert!(swapped);
+        assert_eq!(
+            cfg.pages[1].keys.iter().find(|k| k.index == 0).and_then(|k| k.widget),
+            Some(WidgetKind::Clock)
+        );
+        assert!(matches!(
+            cfg.pages[0].keys.iter().find(|k| k.index == 5).map(|k| &k.action),
+            Some(ActionConfig::PrevPage)
+        ));
+    }
+
+    #[test]
+    fn dynamic_pages_default_migration_and_matching() {
+        // Loading a legacy fastdeck.toml without dynamic_pages populates Discord + League presets
+        let legacy_toml = r#"
+brightness = 80
+sleep_timeout_secs = 0
+web_port = 47321
+
+[[pages]]
+id = "home"
+name = "Home"
+"#;
+        let mut cfg: DeckConfig = toml::from_str(legacy_toml).expect("legacy TOML should parse");
+        assert!(cfg.dynamic_auto_switch);
+        assert_eq!(cfg.dynamic_pages.len(), 2);
+        assert_eq!(cfg.dynamic_pages[0].name, "Discord");
+        assert_eq!(cfg.dynamic_pages[1].name, "League of Legends");
+
+        // Foreground Discord matches Discord page
+        let m1 = cfg
+            .find_matching_dynamic_page(Some("discord.exe"), Some("#general - discord"), &[])
+            .expect("should match Discord");
+        assert_eq!(m1.id, "dynamic-discord");
+
+        // Running League of Legends beats foreground Discord due to higher priority (50 > 10)
+        let running = vec!["discord.exe".to_string(), "league of legends.exe".to_string()];
+        let m2 = cfg
+            .find_matching_dynamic_page(Some("discord.exe"), Some("discord"), &running)
+            .expect("should match League");
+        assert_eq!(m2.id, "dynamic-league");
+
+        // Unmatched foreground + no running League returns None
+        assert!(
+            cfg.find_matching_dynamic_page(Some("notepad.exe"), Some("Untitled"), &[])
+                .is_none()
+        );
+
+        // Disabling global auto-switch returns None even when Discord is focused
+        cfg.dynamic_auto_switch = false;
+        assert!(
+            cfg.find_matching_dynamic_page(Some("discord.exe"), Some("discord"), &running)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn move_key_into_dynamic_page() {
+        let mut cfg = DeckConfig::default_demo();
+        let slot = cfg
+            .move_key_to_first_empty(
+                &PageTarget::Page(0),
+                6,
+                &PageTarget::Dynamic("dynamic-discord".into()),
+                15,
+            )
+            .expect("move into dynamic page should succeed");
+        let dp = cfg.dynamic_page_ref("dynamic-discord").unwrap();
+        assert_eq!(
+            dp.keys.iter().find(|k| k.index == slot).and_then(|k| k.widget),
+            Some(WidgetKind::Cpu)
+        );
     }
 }

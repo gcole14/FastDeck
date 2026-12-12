@@ -8,12 +8,19 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::Serialize;
 
 use crate::actions::{DeckEffect, execute_action};
-use crate::config::{BrightnessOp, DeckConfig, KeyConfig, PageConfig, WidgetKind};
+use crate::config::{
+    BrightnessOp, DeckConfig, DynamicMatchMode, KeyConfig, PageConfig, WidgetKind,
+};
 use crate::elgato_import::{default_elgato_profiles_dir, import_from_elgato};
+use crate::netmon::{self, NetAdapterInfo};
 use crate::protocol::{DeckEvent, DeviceSpec, StreamDeck};
 use crate::render::{Renderer, parse_hex_color};
-use crate::sysmon::{SysMonitor, current_process_working_set_mb, local_clock_strings};
-use crate::win_dialogs::is_elgato_app_running;
+use crate::sysmon::{
+    self, GpuInfo, current_process_working_set_mb, local_clock_strings,
+};
+use crate::win_dialogs::{
+    get_foreground_app, is_elgato_app_running, list_running_process_names,
+};
 
 #[derive(Debug)]
 pub enum EngineCmd {
@@ -26,6 +33,9 @@ pub enum EngineCmd {
     #[allow(dead_code)]
     OpenFolder(String),
     SwitchFolder(String),
+    SelectDynamic(String),
+    ReturnFromDynamic,
+    ToggleLolDemo,
     BackFolder,
     SimulateKey(usize),
     ImportElgato,
@@ -70,6 +80,12 @@ pub struct SharedState {
     pub config_path: String,
     pub current_page_index: usize,
     pub folder_stack: Vec<String>,
+    pub active_dynamic_id: Option<String>,
+    pub dynamic_auto_active: bool,
+    pub detected_dynamic_id: Option<String>,
+    pub foreground_process: String,
+    pub lol_connected: bool,
+    pub lol_demo_mode: bool,
     pub brightness: u8,
     pub sleeping: bool,
     pub elgato_conflict: bool,
@@ -79,6 +95,8 @@ pub struct SharedState {
     pub cpu_history: Vec<f32>,
     pub sys_ram_pct: f32,
     pub sys_ram_history: Vec<f32>,
+    pub gpus: Vec<GpuInfo>,
+    pub net_adapters: Vec<NetAdapterInfo>,
     pub timers: HashMap<usize, (u64, bool)>,
 }
 
@@ -93,9 +111,15 @@ pub struct Engine {
     last_mtime: Option<SystemTime>,
     deck: Option<StreamDeck>,
     renderer: Renderer,
-    sysmon: SysMonitor,
     current_page_index: usize,
     folder_stack: Vec<String>,
+    active_dynamic_id: Option<String>,
+    dynamic_auto_active: bool,
+    detected_dynamic_id: Option<String>,
+    manual_dismissed_dynamic: Option<String>,
+    foreground_process: String,
+    running_procs_cache: Vec<String>,
+    last_proc_scan: Instant,
     brightness: u8,
     sleeping: bool,
     elgato_conflict: bool,
@@ -124,9 +148,15 @@ impl Engine {
             last_mtime,
             deck: None,
             renderer: Renderer::new(),
-            sysmon: SysMonitor::new(),
             current_page_index: 0,
             folder_stack: Vec::new(),
+            active_dynamic_id: None,
+            dynamic_auto_active: false,
+            detected_dynamic_id: None,
+            manual_dismissed_dynamic: None,
+            foreground_process: String::new(),
+            running_procs_cache: Vec::new(),
+            last_proc_scan: Instant::now() - Duration::from_secs(10),
             brightness,
             sleeping: false,
             elgato_conflict: is_elgato_app_running(),
@@ -142,9 +172,11 @@ impl Engine {
     pub fn run(&mut self, rx: Receiver<EngineCmd>) {
         self.try_connect();
 
+        let mut next_frame = HashMap::<usize, Instant>::new();
         let mut last_widget_tick = Instant::now();
         let mut last_config_check = Instant::now();
         let mut last_reconnect_try = Instant::now();
+        let mut last_app_check = Instant::now();
 
         while self.running.load(Ordering::Relaxed) {
             // 1. Drain commands from GUI / tray / web UI
@@ -162,6 +194,12 @@ impl Engine {
                 break;
             }
 
+            // 1b. Check foreground/running apps for Dynamic Pages auto-switching (~350ms)
+            if last_app_check.elapsed() >= Duration::from_millis(350) {
+                last_app_check = Instant::now();
+                self.poll_dynamic_app_context();
+            }
+
             // 2. Ensure connected (auto-reconnect every 1.5s if unplugged)
             if self.deck.is_none() {
                 if last_reconnect_try.elapsed() >= Duration::from_millis(1500) {
@@ -170,7 +208,6 @@ impl Engine {
                 }
                 if last_widget_tick.elapsed() >= Duration::from_secs(1) {
                     last_widget_tick = Instant::now();
-                    self.sysmon.sample();
                     self.sync_shared_state(false);
                 }
                 std::thread::sleep(Duration::from_millis(40));
@@ -197,10 +234,37 @@ impl Engine {
                 }
             }
 
-            // 4. Tick live widgets (Clock, CPU, RAM, Timer) every 1 second
+            if !self.sleeping {
+                let now = Instant::now();
+                let mut due = Vec::new();
+                if let Some(keys) = self.active_keys() {
+                    for key in keys {
+                        let period = if let Some(provider) = key.widget.and_then(WidgetKind::provider) {
+                            self.renderer.liquid_period(provider, key.usage)
+                        } else if let Some(metric) = key.widget.and_then(WidgetKind::sys_metric) {
+                            self.renderer
+                                .sys_graph_period(metric, key.gpu.as_deref(), key.usage.fps)
+                        } else if let Some(metric) = key.widget.and_then(WidgetKind::net_metric) {
+                            self.renderer
+                                .net_graph_period(metric, &key.net, key.usage.fps)
+                        } else {
+                            continue;
+                        };
+                        let deadline = next_frame.entry(key.index).or_insert(now);
+                        if now >= *deadline {
+                            *deadline = (*deadline + period).max(now + period / 2);
+                            due.push(key.index);
+                        }
+                    }
+                }
+                for index in due {
+                    self.render_single_key(index, false);
+                }
+            }
+
+            // 4. Tick live widgets (Clock, Timer) and sync shared state every 1 second
             if last_widget_tick.elapsed() >= Duration::from_secs(1) {
                 last_widget_tick = Instant::now();
-                self.sysmon.sample();
                 self.elgato_conflict = is_elgato_app_running();
                 for t in self.timers.values_mut() {
                     if t.running {
@@ -301,6 +365,8 @@ impl Engine {
             }
             EngineCmd::SelectPage(idx) => {
                 if idx < self.config.pages.len() {
+                    self.active_dynamic_id = None;
+                    self.dynamic_auto_active = false;
                     self.folder_stack.clear();
                     self.current_page_index = idx;
                     self.render_all_keys();
@@ -314,6 +380,8 @@ impl Engine {
                     .iter()
                     .any(|f| f.id.eq_ignore_ascii_case(&fid))
                 {
+                    self.active_dynamic_id = None;
+                    self.dynamic_auto_active = false;
                     if self
                         .folder_stack
                         .last()
@@ -333,14 +401,45 @@ impl Engine {
                     .iter()
                     .any(|f| f.id.eq_ignore_ascii_case(&fid))
                 {
+                    self.active_dynamic_id = None;
+                    self.dynamic_auto_active = false;
                     self.folder_stack.clear();
                     self.folder_stack.push(fid);
                     self.render_all_keys();
                     self.sync_shared_state(true);
                 }
             }
+            EngineCmd::SelectDynamic(did) => {
+                if self.config.dynamic_page_ref(&did).is_some() {
+                    self.active_dynamic_id = Some(did);
+                    self.dynamic_auto_active = false;
+                    self.manual_dismissed_dynamic = None;
+                    self.render_all_keys();
+                    self.sync_shared_state(true);
+                }
+            }
+            EngineCmd::ReturnFromDynamic => {
+                if let Some(prev_id) = self.active_dynamic_id.take() {
+                    self.manual_dismissed_dynamic = Some(prev_id);
+                    self.dynamic_auto_active = false;
+                    self.render_all_keys();
+                    self.sync_shared_state(true);
+                }
+            }
+            EngineCmd::ToggleLolDemo => {
+                crate::lolmon::toggle_demo_mode();
+                if !self.sleeping {
+                    self.render_all_keys();
+                }
+                self.sync_shared_state(true);
+            }
             EngineCmd::BackFolder => {
-                if self.folder_stack.pop().is_some() {
+                if let Some(prev_id) = self.active_dynamic_id.take() {
+                    self.manual_dismissed_dynamic = Some(prev_id);
+                    self.dynamic_auto_active = false;
+                    self.render_all_keys();
+                    self.sync_shared_state(true);
+                } else if self.folder_stack.pop().is_some() {
                     self.render_all_keys();
                     self.sync_shared_state(true);
                 }
@@ -397,6 +496,12 @@ impl Engine {
                 .iter()
                 .any(|f| f.id.eq_ignore_ascii_case(fid))
         });
+        if let Some(ref did) = self.active_dynamic_id {
+            if self.config.dynamic_page_ref(did).is_none() {
+                self.active_dynamic_id = None;
+                self.dynamic_auto_active = false;
+            }
+        }
         self.renderer.clear_caches();
         if let Some(ref deck) = self.deck {
             let _ = deck.set_brightness(self.brightness);
@@ -408,20 +513,132 @@ impl Engine {
         self.sync_shared_state(true);
     }
 
-    fn active_page(&self) -> Option<&PageConfig> {
+    fn poll_dynamic_app_context(&mut self) {
+        let my_pid = std::process::id();
+        let fg = get_foreground_app();
+        let fg_is_self = fg.as_ref().is_some_and(|f| f.pid == my_pid);
+
+        let needs_running_scan = self
+            .config
+            .dynamic_pages
+            .iter()
+            .any(|d| d.enabled && d.match_mode == DynamicMatchMode::Running)
+            || self
+                .config
+                .dynamic_pages
+                .iter()
+                .any(|d| d.preset.as_deref() == Some("discord"));
+
+        if needs_running_scan && self.last_proc_scan.elapsed() >= Duration::from_secs(1) {
+            self.last_proc_scan = Instant::now();
+            self.running_procs_cache = list_running_process_names();
+        }
+
+        let fg_exe_lower = fg.as_ref().map(|f| f.exe_name.to_ascii_lowercase());
+        let fg_title_lower = fg.as_ref().map(|f| f.window_title.to_ascii_lowercase());
+
+        // Update Discord presence
+        let discord_focused = fg_exe_lower.as_deref().is_some_and(|e| {
+            e == "discord.exe" || e == "discordptb.exe" || e == "discordcanary.exe"
+        });
+        let discord_running = discord_focused
+            || self.running_procs_cache.iter().any(|p| {
+                p == "discord.exe" || p == "discordptb.exe" || p == "discordcanary.exe"
+            });
+        crate::discord::update_presence(
+            discord_running,
+            discord_focused,
+            fg.as_ref().filter(|_| discord_focused).map(|f| f.window_title.as_str()),
+        );
+
+        // Keep League Live Client polling active whenever League of Legends is running
+        if self
+            .running_procs_cache
+            .iter()
+            .any(|p| p == "league of legends.exe")
+        {
+            crate::lolmon::mark_needed();
+        }
+
+        // Do not hijack the page while the user is interacting with FastDeck's own GUI window
+        if fg_is_self {
+            return;
+        }
+
+        if let Some(ref f) = fg {
+            self.foreground_process = f.exe_name.clone();
+        }
+
+        let matched_id = self
+            .config
+            .find_matching_dynamic_page(
+                fg_exe_lower.as_deref(),
+                fg_title_lower.as_deref(),
+                &self.running_procs_cache,
+            )
+            .map(|d| d.id.clone());
+
+        let detected_changed = self.detected_dynamic_id != matched_id;
+        self.detected_dynamic_id = matched_id.clone();
+
+        let mut switched = false;
+        if let Some(ref mid) = matched_id {
+            let dismissed = self
+                .manual_dismissed_dynamic
+                .as_deref()
+                .is_some_and(|d| d.eq_ignore_ascii_case(mid));
+            if !dismissed
+                && self
+                    .active_dynamic_id
+                    .as_deref()
+                    .map(|cur| !cur.eq_ignore_ascii_case(mid))
+                    .unwrap_or(true)
+            {
+                self.active_dynamic_id = Some(mid.clone());
+                self.dynamic_auto_active = true;
+                switched = true;
+            }
+        } else {
+            self.manual_dismissed_dynamic = None;
+            if self.dynamic_auto_active && self.active_dynamic_id.is_some() {
+                self.active_dynamic_id = None;
+                self.dynamic_auto_active = false;
+                switched = true;
+            }
+        }
+
+        if switched {
+            if !self.sleeping {
+                self.render_all_keys();
+            }
+            self.sync_shared_state(true);
+        } else if detected_changed {
+            self.sync_shared_state(false);
+        }
+    }
+
+    fn active_keys(&self) -> Option<&[KeyConfig]> {
+        if let Some(ref did) = self.active_dynamic_id {
+            if let Some(dp) = self.config.dynamic_page_ref(did) {
+                return Some(dp.keys.as_slice());
+            }
+        }
         if let Some(fid) = self.folder_stack.last() {
             self.config
                 .folders
                 .iter()
                 .find(|f| f.id.eq_ignore_ascii_case(fid))
+                .map(|f| f.keys.as_slice())
         } else {
-            self.config.pages.get(self.current_page_index)
+            self.config
+                .pages
+                .get(self.current_page_index)
+                .map(|p| p.keys.as_slice())
         }
     }
 
     fn find_key(&self, key_index: usize) -> Option<KeyConfig> {
-        self.active_page()?
-            .keys
+        self.active_keys()?
             .iter()
             .find(|k| k.index == key_index)
             .cloned()
@@ -455,6 +672,21 @@ impl Engine {
                     self.render_single_key(idx, false);
                     self.sync_shared_state(false);
                     return;
+                }
+
+                // Interactive League of Legends champion ultimate timer toggle on press
+                if let Some((is_enemy, slot)) = kc.widget.and_then(WidgetKind::lol_player_slot) {
+                    crate::lolmon::toggle_ult_timer(is_enemy, slot);
+                    self.refresh_live_widgets();
+                    self.sync_shared_state(false);
+                }
+
+                // Interactive Discord live widget state toggle on press (in addition to configured hotkey)
+                if let Some(kind) = kc.widget.filter(|w| w.is_discord()) {
+                    if crate::discord::handle_widget_press(kind) {
+                        self.refresh_live_widgets();
+                        self.sync_shared_state(false);
+                    }
                 }
 
                 let effect = execute_action(&kc.action);
@@ -493,19 +725,28 @@ impl Engine {
                     .iter()
                     .any(|f| f.id.eq_ignore_ascii_case(&fid))
                 {
+                    self.active_dynamic_id = None;
+                    self.dynamic_auto_active = false;
                     self.folder_stack.push(fid);
                     self.render_all_keys();
                     self.sync_shared_state(true);
                 }
             }
             DeckEffect::Back => {
-                if self.folder_stack.pop().is_some() {
+                if let Some(prev_id) = self.active_dynamic_id.take() {
+                    self.manual_dismissed_dynamic = Some(prev_id);
+                    self.dynamic_auto_active = false;
+                    self.render_all_keys();
+                    self.sync_shared_state(true);
+                } else if self.folder_stack.pop().is_some() {
                     self.render_all_keys();
                     self.sync_shared_state(true);
                 }
             }
             DeckEffect::NextPage => {
                 if !self.config.pages.is_empty() {
+                    self.active_dynamic_id = None;
+                    self.dynamic_auto_active = false;
                     self.folder_stack.clear();
                     self.current_page_index = (self.current_page_index + 1) % self.config.pages.len();
                     self.render_all_keys();
@@ -514,6 +755,8 @@ impl Engine {
             }
             DeckEffect::PrevPage => {
                 if !self.config.pages.is_empty() {
+                    self.active_dynamic_id = None;
+                    self.dynamic_auto_active = false;
                     self.folder_stack.clear();
                     self.current_page_index = if self.current_page_index == 0 {
                         self.config.pages.len() - 1
@@ -526,6 +769,8 @@ impl Engine {
             }
             DeckEffect::GotoPage(idx) => {
                 if idx < self.config.pages.len() {
+                    self.active_dynamic_id = None;
+                    self.dynamic_auto_active = false;
                     self.folder_stack.clear();
                     self.current_page_index = idx;
                     self.render_all_keys();
@@ -579,11 +824,15 @@ impl Engine {
     }
 
     fn refresh_live_widgets(&mut self) {
-        let Some(page) = self.active_page().cloned() else {
+        let Some(keys) = self.active_keys().map(|k| k.to_vec()) else {
             return;
         };
-        for kc in page.keys {
-            if kc.widget.is_some() {
+        for kc in keys {
+            if kc.widget.is_some_and(|kind| {
+                kind.provider().is_none()
+                    && kind.sys_metric().is_none()
+                    && kind.net_metric().is_none()
+            }) {
                 self.render_single_key(kc.index, false);
             }
         }
@@ -620,36 +869,27 @@ impl Engine {
                 self.renderer
                     .render_clock_encoded(&t, &sub, bg, [95, 200, 255], spec)
             }
-            Some(WidgetKind::Cpu) => {
-                let val = format!("{:.0}%", self.sysmon.cpu_pct);
-                let accent = if self.sysmon.cpu_pct > 80.0 {
-                    [255, 95, 95]
-                } else if self.sysmon.cpu_pct > 50.0 {
-                    [255, 195, 75]
-                } else {
-                    [80, 230, 145]
-                };
-                self.renderer.render_meter_encoded(
-                    "CPU",
-                    &val,
-                    self.sysmon.cpu_pct,
-                    &self.sysmon.cpu_history,
-                    bg,
-                    accent,
-                    spec,
-                )
+            Some(WidgetKind::Cpu | WidgetKind::Gpu | WidgetKind::Ram) => {
+                let metric = kc.widget.unwrap().sys_metric().unwrap();
+                let image = self.renderer.sys_graph(
+                    metric,
+                    kc.gpu.as_deref(),
+                    kc.usage.icon_scale,
+                    spec.key_width,
+                    spec.key_height,
+                );
+                crate::render::encode_for_device(image, spec)
             }
-            Some(WidgetKind::Ram) => {
-                let val = format!("{:.0}%", self.sysmon.ram_pct);
-                self.renderer.render_meter_encoded(
-                    "RAM",
-                    &val,
-                    self.sysmon.ram_pct,
-                    &self.sysmon.ram_history,
-                    bg,
-                    [175, 130, 255],
-                    spec,
-                )
+            Some(WidgetKind::Ping | WidgetKind::Download | WidgetKind::Upload) => {
+                let metric = kc.widget.unwrap().net_metric().unwrap();
+                let image = self.renderer.net_graph(
+                    metric,
+                    &kc.net,
+                    kc.usage.icon_scale,
+                    spec.key_width,
+                    spec.key_height,
+                );
+                crate::render::encode_for_device(image, spec)
             }
             Some(WidgetKind::Timer) => {
                 let st = self.timers.get(&kc.index);
@@ -659,6 +899,22 @@ impl Engine {
                 let sub = if running { "RUNNING" } else { "TAP" };
                 let accent = if running { [90, 235, 140] } else { [245, 185, 70] };
                 self.renderer.render_clock_encoded(&t, sub, bg, accent, spec)
+            }
+            Some(kind) if kind.is_discord() || kind.is_lol() => {
+                let image = crate::dynamic_render::render_dynamic_widget(
+                    kind,
+                    kc.title.as_deref(),
+                    bg,
+                    spec.key_width,
+                    spec.key_height,
+                );
+                crate::render::encode_for_device(image, spec)
+            }
+            Some(kind) => {
+                let image = self.renderer.liquid(
+                    kind.provider().unwrap(), kc.usage, spec.key_width, spec.key_height,
+                );
+                crate::render::encode_for_device(image, spec)
             }
             None => {
                 let tile = kc.to_tile_spec(pressed);
@@ -693,21 +949,33 @@ impl Engine {
             .map(|(&k, v)| (k, (v.elapsed_secs, v.running)))
             .collect();
 
+        let sys = sysmon::shared_snapshot();
+        let net = netmon::shared_snapshot();
+        let lol_connected = crate::lolmon::is_live_connected() || crate::lolmon::is_demo_mode();
+        let lol_demo_mode = crate::lolmon::is_demo_mode();
         if let Ok(mut guard) = self.shared.lock() {
             guard.revision = self.revision;
             guard.device = device;
             guard.config = self.config.clone();
             guard.current_page_index = self.current_page_index;
             guard.folder_stack = self.folder_stack.clone();
+            guard.active_dynamic_id = self.active_dynamic_id.clone();
+            guard.dynamic_auto_active = self.dynamic_auto_active;
+            guard.detected_dynamic_id = self.detected_dynamic_id.clone();
+            guard.foreground_process = self.foreground_process.clone();
+            guard.lol_connected = lol_connected;
+            guard.lol_demo_mode = lol_demo_mode;
             guard.brightness = self.brightness;
             guard.sleeping = self.sleeping;
             guard.elgato_conflict = self.elgato_conflict;
             guard.ram_mb = current_process_working_set_mb();
             guard.uptime_secs = self.started_at.elapsed().as_secs();
-            guard.cpu_pct = self.sysmon.cpu_pct;
-            guard.cpu_history = self.sysmon.cpu_history.clone();
-            guard.sys_ram_pct = self.sysmon.ram_pct;
-            guard.sys_ram_history = self.sysmon.ram_history.clone();
+            guard.cpu_pct = sys.cpu_pct.unwrap_or(0.0);
+            guard.cpu_history = sys.cpu_history;
+            guard.sys_ram_pct = sys.ram_pct.unwrap_or(0.0);
+            guard.sys_ram_history = sys.ram_history;
+            guard.gpus = sys.gpus;
+            guard.net_adapters = net.adapters;
             guard.timers = timers_snap;
         }
     }

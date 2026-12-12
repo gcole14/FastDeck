@@ -10,7 +10,7 @@ An ultra-lightweight, native Rust desktop app and USB HID controller for Elgato 
   - **Pages & Folders manager**: add, rename, delete pages; create & navigate nested folders
   - **Interactive Hotkey Recorder** + manual modifier checkboxes (`Ctrl`, `Shift`, `Alt`, `Win`)
   - **Native Windows File Pickers** (`Browse...`) for icons (`PNG`/`JPG`/`WebP`/`BMP`/`GIF`) and executables
-  - **Live Widgets**: Clock, CPU Sparkline, RAM Sparkline, and interactive Stopwatch Timer
+  - **Live Widgets**: Clock, CPU Sparkline, RAM Sparkline, interactive Stopwatch Timer, and liquid AI usage gauges
   - **Quick-Assign Preset Bar**, Multi-Action builder, Multimedia controls, Open App/File/Folder, URL/Webhook, Hidden PowerShell commands, Unicode/Emoji Paste & Type, Brightness, and Sleep
   - **One-click Elgato `ProfilesV3` Importer** & automatic Elgato `StreamDeck.exe` conflict detection
   - **Single-Instance Lock + System Tray + Start with Windows** (`HKCU\...\Run\FastDeck`)
@@ -43,6 +43,36 @@ An ultra-lightweight, native Rust desktop app and USB HID controller for Elgato 
   fastdeck.exe reset
   fastdeck.exe bench --write-hw
   ```
+
+## AI usage widgets
+
+Select a key, open **Live widget**, and choose **Codex**, **Claude**, or **Antigravity (Gemini)**. Pick **5 hours** or **Weekly**, then **Save to deck**. The default is 18 FPS. Lower the frame rate on slower hardware. Expand **Development preview** in the desktop inspector to try a simulated level without changing the live reading or sending it to the deck.
+
+White numbers show the percentage remaining. A dash means there is no current reading. The most recent successful reading is usable until its reported reset or ten minutes after collection, whichever comes first. A reset requires fresh provider data. Empty, full and unavailable keys refresh at most once a second once settled. Only keys on the active deck page animate.
+
+- **Codex** uses the signed-in Codex CLI and [app-server account rate limits](https://developers.openai.com/codex/app-server/). FastDeck reads the 300-minute and 10,080-minute windows.
+- **Antigravity** uses the signed-in Antigravity CLI. Run `agy usage --json` to check support. FastDeck reads the Gemini group only, excluding the separate Claude and GPT buckets.
+- **Claude** reads your signed-in Claude Code subscription usage automatically (via `~/.claude/.credentials.json`) and also supports optional [Claude Code status-line data](https://code.claude.com/docs/en/statusline) for instant updates in interactive CLI sessions. Select Claude in the desktop inspector and click **Copy Claude settings snippet** if you also want status-line pushes to `%LOCALAPPDATA%\FastDeck\claude-usage.json`.
+
+Keep `codex.exe` and `agy.exe` on the PATH available to FastDeck. FastDeck checks these CLIs every two minutes while needed, and checks the Claude file every three seconds. Each provider shares one cache across keys. The app never runs a model prompt to check usage.
+
+Run `cargo test` for offline checks. Run `cargo test usage::tests::live -- --ignored` with signed-in CLIs for live AI checks. Run `cargo test proof -- --ignored` to generate `target/liquid-proof.png`, or `cargo test sysmon_proof -- --ignored` to generate `target/sysmon-proof.png`.
+
+## System Monitoring widgets
+
+Select a key, open **Live widget → System Monitoring**, and choose **CPU** (red), **GPU** (green), or **RAM** (orange). Each widget renders an animated gradient area-wave graph backed by native Windows telemetry refreshed every second and shared across all widget instances:
+
+- **CPU**: System-wide utilization across all cores via `GetSystemTimes`.
+- **GPU**: Hardware GPU utilization across NVIDIA, AMD, and Intel GPUs via DXGI adapter enumeration and Windows PDH `GPU Engine` counters, with per-key GPU selection on multi-GPU systems.
+- **RAM**: Physical memory utilization calculated from total and available physical memory via `GlobalMemoryStatusEx`.
+
+## Network Monitoring widgets
+
+Select a key, open **Live widget → Network Monitoring**, and choose **Ping** (red), **Download Speed** (blue), or **Upload Speed** (purple):
+
+- **Ping**: Lightweight in-process ICMP echo probes via `iphlpapi.dll` (`IcmpSendEcho`, no `ping.exe` spawning) every 1.5s to a configurable host (default `1.1.1.1`) with configurable latency range (`150 ms` default) and spike highlighting.
+- **Download / Upload Speed**: Live 64-bit OS interface byte counters via `GetIfTable2` + `GetBestInterface` every 1s with adapter selection (`Auto` or any interface), adaptive rolling ceiling or fixed max Mbps scale, and optional manual speed calibration in the desktop inspector.
+- Run `cargo test netmon_proof -- --ignored` to generate `target/netmon-proof.png`.
 
 ## Shipping Updates (Auto-Delivered to App)
 

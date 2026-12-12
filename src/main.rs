@@ -2,16 +2,21 @@
 
 mod actions;
 mod config;
+mod discord;
+mod dynamic_render;
 mod elgato_import;
 mod engine;
 mod gui;
 mod hid;
+mod lolmon;
+mod netmon;
 mod protocol;
 mod render;
 mod sysmon;
 mod tray;
 mod ui_icons;
 mod updater;
+mod usage;
 mod webui;
 mod win_dialogs;
 
@@ -53,6 +58,11 @@ fn main() {
     let rest: &[String] = if args.len() > 2 { &args[2..] } else { &[] };
 
     match first {
+        "claude-statusline" => {
+            if let Some(line) = usage::capture_claude() {
+                println!("{line}");
+            }
+        }
         "gui" => cmd_gui(rest),
         "--minimized" | "--config" | "--no-tray" | "--no-web" | "--post-update" => {
             cmd_gui(&args[1..])
@@ -140,6 +150,12 @@ fn make_shared_state(config_path: &PathBuf, cfg: &DeckConfig) -> Arc<Mutex<Share
         config_path: config_path.to_string_lossy().into_owned(),
         current_page_index: 0,
         folder_stack: Vec::new(),
+        active_dynamic_id: None,
+        dynamic_auto_active: false,
+        detected_dynamic_id: None,
+        foreground_process: String::new(),
+        lol_connected: false,
+        lol_demo_mode: false,
         brightness: cfg.brightness,
         sleeping: false,
         elgato_conflict: win_dialogs::is_elgato_app_running(),
@@ -149,6 +165,8 @@ fn make_shared_state(config_path: &PathBuf, cfg: &DeckConfig) -> Arc<Mutex<Share
         cpu_history: vec![0.0; 24],
         sys_ram_pct: 0.0,
         sys_ram_history: vec![0.0; 24],
+        gpus: sysmon::shared_snapshot().gpus,
+        net_adapters: netmon::shared_snapshot().adapters,
         timers: HashMap::new(),
     }))
 }

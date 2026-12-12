@@ -115,6 +115,7 @@
   }
   .nav-item:hover { background: var(--hover); color: var(--text); }
   .nav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+  .nav-item.drag-over, .nav-row.drag-over { outline: 1.5px solid var(--accent); background: var(--accent-soft); }
   .nav-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nav-row { display: flex; align-items: center; border-radius: 7px; transition: .12s; }
   .nav-row:hover { background: var(--hover); }
@@ -458,13 +459,61 @@
 
       <div class="form-row">
         <label>Live widget</label>
-        <select id="fWidget" class="ctrl">
+        <select id="fWidget" class="ctrl" onchange="showUsageOptions()">
           <option value="">None</option>
-          <option value="clock">Clock</option>
-          <option value="cpu">CPU Sparkline</option>
-          <option value="ram">RAM Sparkline</option>
-          <option value="timer">Stopwatch Timer</option>
+          <optgroup label="System Monitoring">
+            <option value="cpu">CPU</option>
+            <option value="gpu">GPU</option>
+            <option value="ram">RAM</option>
+          </optgroup>
+          <optgroup label="Network Monitoring">
+            <option value="ping">Ping</option>
+            <option value="download">Download Speed</option>
+            <option value="upload">Upload Speed</option>
+          </optgroup>
+          <optgroup label="AI Usage">
+            <option value="codex">Codex</option>
+            <option value="claude">Claude</option>
+            <option value="antigravity">Antigravity (Gemini)</option>
+          </optgroup>
+          <optgroup label="Utilities">
+            <option value="clock">Clock</option>
+            <option value="timer">Stopwatch Timer</option>
+          </optgroup>
         </select>
+      </div>
+      <div id="gpuOptions" hidden>
+        <label>Monitored GPU</label>
+        <select id="gpuSelect" class="ctrl">
+          <option value="">Auto</option>
+        </select>
+      </div>
+      <div id="pingOptions" hidden>
+        <label>Target host</label>
+        <input id="netHost" type="text" class="ctrl" placeholder="1.1.1.1" value="1.1.1.1">
+        <label>Max latency scale (ms)</label>
+        <input id="netPingMax" type="number" class="ctrl" min="20" max="1000" value="150">
+      </div>
+      <div id="netSpeedOptions" hidden>
+        <label>Network adapter</label>
+        <select id="netAdapter" class="ctrl">
+          <option value="">Auto</option>
+        </select>
+        <label>Max link speed Mbps (0 = Adaptive)</label>
+        <input id="netMaxMbps" type="number" class="ctrl" min="0" max="10000" step="10" value="0">
+      </div>
+      <div id="usageOptions" hidden>
+        <div id="usageWindowWrap">
+          <label>Usage window</label>
+          <select id="usageWindow" class="ctrl">
+            <option value="short">5 hours</option>
+            <option value="weekly">Weekly</option>
+          </select>
+        </div>
+        <label>Icon size (%)</label>
+        <input id="usageIconScale" type="number" class="ctrl" min="50" max="160" step="5" value="100">
+        <label>Frame rate (FPS)</label>
+        <input id="usageFps" type="number" class="ctrl" min="1" max="20" value="18">
       </div>
     </div>
 
@@ -483,7 +532,7 @@
 
 <footer>
   <div id="footerLeft" class="hints">
-    <span class="hint-item">Drag keys to swap</span>
+    <span class="hint-item">Drag keys to swap or move to pages</span>
     <span style="color:var(--muted)">·</span>
     <span class="hint-item">Click to edit</span>
     <span style="color:var(--muted)">·</span>
@@ -527,8 +576,15 @@ const SVGS = {
 const QUICK_PRESETS = [
   ['clock', 'Clock', 'clock'],
   ['cpu', 'CPU', 'cpu'],
+  ['gpu', 'GPU', 'cpu'],
   ['ram', 'RAM', 'ram'],
+  ['ping', 'Ping', 'web'],
+  ['download', 'Download', 'web'],
+  ['upload', 'Upload', 'web'],
   ['timer', 'Timer', 'timer'],
+  ['codex', 'Codex', 'cpu'],
+  ['claude', 'Claude', 'cpu'],
+  ['antigravity', 'Antigravity', 'cpu'],
   ['screenshot', 'Screenshot', 'screenshot'],
   ['mute', 'Mute', 'mute'],
   ['vol_down', 'Vol -', 'vol_down'],
@@ -614,14 +670,28 @@ function renderAll() {
   const pList = document.getElementById('pagesList');
   pList.innerHTML = '';
   state.config.pages.forEach((p, idx) => {
+    const isAct = !inFolder && idx === state.current_page_index;
     const btn = document.createElement('button');
-    btn.className = 'nav-item' + (!inFolder && idx === state.current_page_index ? ' active' : '');
+    btn.className = 'nav-item' + (isAct ? ' active' : '');
     const name = p.name || (idx === 0 ? 'Home' : `Page ${idx + 1}`);
     btn.innerHTML = `${idx === 0 ? SVGS.home : SVGS.page}<span>${name}</span>`;
     btn.onclick = async () => {
       await fetch('/api/page', { method: 'POST', body: JSON.stringify({ index: idx }) });
       setTimeout(fetchState, 80);
     };
+    if (!isAct) {
+      btn.ondragover = (e) => { if (dragSrc !== null) { e.preventDefault(); btn.classList.add('drag-over'); } };
+      btn.ondragleave = () => btn.classList.remove('drag-over');
+      btn.ondrop = async (e) => {
+        e.preventDefault();
+        btn.classList.remove('drag-over');
+        if (dragSrc !== null) {
+          const srcIdx = dragSrc;
+          dragSrc = null;
+          await moveKeyToContainer(srcIdx, p, name);
+        }
+      };
+    }
     pList.appendChild(btn);
   });
 
@@ -639,6 +709,19 @@ function renderAll() {
       await fetch('/api/folder', { method: 'POST', body: JSON.stringify({ id: f.id }) });
       setTimeout(fetchState, 80);
     };
+    if (!isAct) {
+      row.ondragover = (e) => { if (dragSrc !== null) { e.preventDefault(); row.classList.add('drag-over'); } };
+      row.ondragleave = () => row.classList.remove('drag-over');
+      row.ondrop = async (e) => {
+        e.preventDefault();
+        row.classList.remove('drag-over');
+        if (dragSrc !== null) {
+          const srcIdx = dragSrc;
+          dragSrc = null;
+          await moveKeyToContainer(srcIdx, f, f.name || f.id);
+        }
+      };
+    }
     const acts = document.createElement('div');
     acts.className = 'row-acts';
     const ren = document.createElement('button');
@@ -682,6 +765,9 @@ function renderAll() {
       const hasAutoAppIcon = !kc.icon && kc.action && kc.action.type === 'open' && kc.action.path;
       if (kc.image || kc.widget || hasAutoAppIcon) {
         btn.innerHTML = `<img src="/api/tile/${i}?t=${tileBust}" alt="Key ${i}">`;
+        if (['codex', 'claude', 'antigravity', 'cpu', 'gpu', 'ram', 'ping', 'download', 'upload'].includes(kc.widget)) {
+          btn.firstElementChild.dataset.usageKey = i;
+        }
       } else {
         const icKey = resolveKeyIcon(kc);
         const icHtml = icKey ? `<span class="key-svg">${SVGS[icKey]}</span>` : '';
@@ -694,7 +780,11 @@ function renderAll() {
 
     btn.onclick = () => { selectedIdx = i; renderAll(); loadInspector(); };
     btn.ondblclick = () => pressKey(i);
-    btn.ondragstart = () => { dragSrc = i; };
+    btn.ondragstart = (e) => {
+      if (!kc) { e.preventDefault(); return; }
+      dragSrc = i;
+    };
+    btn.ondragend = () => { dragSrc = null; };
     btn.ondragover = (e) => { e.preventDefault(); if (dragSrc !== null && dragSrc !== i) btn.classList.add('drag-over'); };
     btn.ondragleave = () => btn.classList.remove('drag-over');
     btn.ondrop = async (e) => {
@@ -723,6 +813,47 @@ function renderQuickChips() {
   });
 }
 
+function showUsageOptions() {
+  const w = document.getElementById('fWidget').value;
+  const isAi = ['codex', 'claude', 'antigravity'].includes(w);
+  const isSys = ['cpu', 'gpu', 'ram'].includes(w);
+  const isNet = ['ping', 'download', 'upload'].includes(w);
+  document.getElementById('usageOptions').hidden = !(isAi || isSys || isNet);
+  document.getElementById('usageWindowWrap').hidden = !isAi;
+  document.getElementById('gpuOptions').hidden = w !== 'gpu';
+  document.getElementById('pingOptions').hidden = w !== 'ping';
+  document.getElementById('netSpeedOptions').hidden = !(w === 'download' || w === 'upload');
+}
+
+function populateNetAdapterSelect(selectedId) {
+  const sel = document.getElementById('netAdapter');
+  const adapters = (state && state.net_adapters) || [];
+  const primary = adapters.find(a => a.up);
+  const autoLabel = primary ? `Auto (${primary.name})` : 'Auto';
+  const opts = [`<option value="">${autoLabel}</option>`].concat(
+    adapters.map(a => `<option value="${a.id}">${a.name}${a.up ? '' : ' (Down)'}</option>`)
+  );
+  if (selectedId && !adapters.some(a => a.id.toLowerCase() === selectedId.toLowerCase())) {
+    opts.push(`<option value="${selectedId}">Unavailable (${selectedId})</option>`);
+  }
+  sel.innerHTML = opts.join('');
+  sel.value = selectedId || '';
+}
+
+function populateGpuSelect(selectedId) {
+  const sel = document.getElementById('gpuSelect');
+  const gpus = (state && state.gpus) || [];
+  const autoLabel = gpus.length ? `Auto (${gpus[0].name})` : 'Auto';
+  const opts = [`<option value="">${autoLabel}</option>`].concat(
+    gpus.map(g => `<option value="${g.id}">${g.name}</option>`)
+  );
+  if (selectedId && !gpus.some(g => g.id.toLowerCase() === selectedId.toLowerCase())) {
+    opts.push(`<option value="${selectedId}">Unavailable (${selectedId})</option>`);
+  }
+  sel.innerHTML = opts.join('');
+  sel.value = selectedId || '';
+}
+
 function loadInspector() {
   document.getElementById('inspectorTitle').textContent = `Key ${selectedIdx}`;
   const page = getActivePage();
@@ -739,6 +870,15 @@ function loadInspector() {
   fs.value = (kc && kc.font_size) || 13;
   updateFontSlider();
   document.getElementById('fWidget').value = (kc && kc.widget) || '';
+  document.getElementById('usageWindow').value = kc?.usage?.weekly ? 'weekly' : 'short';
+  document.getElementById('usageFps').value = kc?.usage?.fps ?? 18;
+  document.getElementById('usageIconScale').value = Math.round(((kc?.usage?.icon_scale ?? 1.0) * 100));
+  document.getElementById('netHost').value = kc?.net?.host || '1.1.1.1';
+  document.getElementById('netPingMax').value = kc?.net?.ping_max_ms ?? 150;
+  document.getElementById('netMaxMbps').value = kc?.net?.max_mbps ?? 0;
+  populateGpuSelect(kc?.gpu || '');
+  populateNetAdapterSelect(kc?.net?.adapter || '');
+  showUsageOptions();
   document.getElementById('fIcon').value = (kc && kc.icon) || '';
   document.getElementById('fImage').value = (kc && kc.image) || '';
   document.getElementById('imagePathRow').style.display = (kc && kc.image) ? 'grid' : 'none';
@@ -824,6 +964,18 @@ async function saveKey() {
     font_size: parseFloat(document.getElementById('fFontSize').value) || 13,
     bg: document.getElementById('fBg').value,
     widget: document.getElementById('fWidget').value || null,
+    gpu: document.getElementById('fWidget').value === 'gpu' ? (document.getElementById('gpuSelect').value || null) : null,
+    net: {
+      host: (document.getElementById('netHost').value || '1.1.1.1').trim() || '1.1.1.1',
+      ping_max_ms: Math.min(1000, Math.max(20, parseInt(document.getElementById('netPingMax').value, 10) || 150)),
+      adapter: document.getElementById('netAdapter').value || null,
+      max_mbps: Math.max(0, parseFloat(document.getElementById('netMaxMbps').value) || 0)
+    },
+    usage: {
+      weekly: document.getElementById('usageWindow').value === 'weekly',
+      fps: Math.min(20, Math.max(1, parseInt(document.getElementById('usageFps').value, 10) || 18)),
+      icon_scale: Math.min(1.6, Math.max(0.5, (parseFloat(document.getElementById('usageIconScale').value) || 100) / 100))
+    },
     icon: document.getElementById('fIcon').value || null,
     image: document.getElementById('fImage').value.trim() || null,
     action: buildActionFromForm()
@@ -854,15 +1006,42 @@ async function swapKeys(a, b) {
   await pushConfig(`Swapped Key ${a} and Key ${b}`);
 }
 
+async function moveKeyToContainer(srcIdx, dstPage, dstName) {
+  const srcPage = getActivePage();
+  if (!srcPage || !dstPage || srcPage === dstPage) return;
+  const ka = srcPage.keys.find(k => k.index === srcIdx);
+  if (!ka) return;
+  const keyCount = Math.max(15, ((state.device?.cols || 5) * (state.device?.rows || 3)));
+  let dstSlot = -1;
+  for (let s = 0; s < keyCount; s++) {
+    if (!dstPage.keys.some(k => k.index === s)) { dstSlot = s; break; }
+  }
+  if (dstSlot < 0) {
+    showToast(`${dstName} is full`);
+    return;
+  }
+  srcPage.keys = srcPage.keys.filter(k => k.index !== srcIdx);
+  dstPage.keys.push({ ...ka, index: dstSlot });
+  dstPage.keys.sort((x, y) => x.index - y.index);
+  await pushConfig(`Moved Key ${srcIdx} to ${dstName} (Key ${dstSlot})`);
+}
+
 async function applyPreset(id) {
   const page = getActivePage();
   if (!page) return;
   const base = { index: selectedIdx, bg: '#1f1f23', title_color: '#ffffff', title_align: 'bottom', font_size: 12.5, image: null, widget: null, action: { type: 'none' } };
   const map = {
     clock: { ...base, title: 'Clock', icon: 'clock', widget: 'clock' },
-    cpu: { ...base, title: 'CPU', icon: 'cpu', widget: 'cpu' },
-    ram: { ...base, title: 'RAM', icon: 'ram', widget: 'ram' },
+    cpu: { ...base, widget: 'cpu' },
+    gpu: { ...base, widget: 'gpu' },
+    ram: { ...base, widget: 'ram' },
+    ping: { ...base, widget: 'ping' },
+    download: { ...base, widget: 'download' },
+    upload: { ...base, widget: 'upload' },
     timer: { ...base, title: 'Timer', icon: 'timer', widget: 'timer' },
+    codex: { ...base, widget: 'codex' },
+    claude: { ...base, widget: 'claude' },
+    antigravity: { ...base, widget: 'antigravity' },
     screenshot: { ...base, title: 'Screenshot', icon: 'screenshot', action: { type: 'hotkey', modifiers: ['Win','Shift'], key: 'S' } },
     mute: { ...base, title: 'Mute', icon: 'mute', action: { type: 'media', command: 'mute' } },
     vol_down: { ...base, title: 'Volume down', icon: 'vol_down', action: { type: 'media', command: 'volume_down' } },
@@ -1024,6 +1203,11 @@ fetchState();
 setInterval(async () => {
   const res = await fetch('/api/state');
   const fresh = await res.json();
+  if (!document.hidden) {
+    document.querySelectorAll('img[data-usage-key]').forEach(img => {
+      img.src = `/api/tile/${img.dataset.usageKey}?t=${Date.now()}`;
+    });
+  }
   document.getElementById('ramPill').textContent = `${fresh.ram_mb.toFixed(1)} MB`;
 }, 3000);
 </script>

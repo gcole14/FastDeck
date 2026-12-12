@@ -12,8 +12,9 @@ use eframe::egui::{
 };
 
 use crate::config::{
-    ActionConfig, BrightnessOp, DeckConfig, KeyConfig, MediaCommand, MultiStep, PageConfig,
-    WidgetKind,
+    ActionConfig, BrightnessOp, DeckConfig, DynamicMatchMode, DynamicPageConfig, KeyConfig,
+    MediaCommand, MultiStep, PageConfig, PageTarget, WidgetKind, preset_discord_dynamic_page,
+    preset_league_dynamic_page,
 };
 use crate::engine::{EngineCmd, SharedState};
 use crate::render::{Renderer, parse_hex_color};
@@ -186,6 +187,9 @@ struct InspectorDraft {
     bg_hex: String,
     image_path: String,
     icon: String,
+    usage: crate::usage::UsageOptions,
+    gpu: String,
+    net: crate::netmon::NetworkOptions,
     widget: Option<WidgetKind>,
     action_type: String,
     // Action fields
@@ -226,6 +230,9 @@ impl Default for InspectorDraft {
             bg_hex: "#1F1F23".into(),
             image_path: String::new(),
             icon: String::new(),
+            usage: Default::default(),
+            gpu: String::new(),
+            net: Default::default(),
             widget: None,
             action_type: "none".into(),
             hk_ctrl: false,
@@ -278,6 +285,9 @@ impl InspectorDraft {
         d.bg_hex = rgb_to_hex_upper(d.bg_color);
         d.image_path = kc.image.clone().unwrap_or_default();
         d.icon = kc.icon.clone().unwrap_or_default();
+        d.usage = kc.usage;
+        d.gpu = kc.gpu.clone().unwrap_or_default();
+        d.net = kc.net.clone();
         d.widget = kc.widget;
 
         match &kc.action {
@@ -463,10 +473,26 @@ impl InspectorDraft {
             } else {
                 Some(self.icon.clone())
             },
+            usage: self.usage,
+            gpu: if self.gpu.trim().is_empty() {
+                None
+            } else {
+                Some(self.gpu.trim().to_string())
+            },
+            net: self.net.clone(),
             widget: self.widget,
             action,
         }
     }
+}
+
+#[derive(Clone)]
+struct DragState {
+    origin: PageTarget,
+    origin_index: usize,
+    label: String,
+    hover_target: Option<PageTarget>,
+    hover_since: Option<Instant>,
 }
 
 struct FastDeckApp {
@@ -481,8 +507,12 @@ struct FastDeckApp {
     last_revision: u64,
     last_widget_refresh: Instant,
     selected_key: usize,
+    preview: Option<(crate::render::liquid::LiquidUsageWidget, f32, TextureHandle)>,
+    sys_preview: Option<(crate::render::liquid::SystemGraphWidget, f32, TextureHandle)>,
+    net_preview: Option<(crate::render::liquid::NetworkGraphWidget, f32, TextureHandle)>,
+    speed_cal: Arc<Mutex<crate::netmon::CalibrationState>>,
     draft: InspectorDraft,
-    drag_source_key: Option<usize>,
+    drag_state: Option<DragState>,
     show_settings: bool,
     close_to_tray: bool,
     autostart: bool,
@@ -494,6 +524,15 @@ struct FastDeckApp {
     confirm_delete_folder: Option<(String, String)>,
     creating_folder: bool,
     new_folder_name: String,
+    renaming_dynamic_id: Option<String>,
+    rename_dynamic_buf: String,
+    rename_dynamic_needs_focus: bool,
+    confirm_delete_dynamic: Option<(String, String)>,
+    creating_dynamic: bool,
+    new_dynamic_name: String,
+    new_dynamic_proc: String,
+    dynamic_proc_edit_id: Option<String>,
+    dynamic_proc_edit_buf: String,
     toast: Option<(String, Instant)>,
     force_quit: bool,
     update_state: Arc<Mutex<UpdateStatus>>,
@@ -529,8 +568,12 @@ impl FastDeckApp {
             last_revision: 0,
             last_widget_refresh: Instant::now() - Duration::from_secs(2),
             selected_key: 0,
+            preview: None,
+            sys_preview: None,
+            net_preview: None,
+            speed_cal: Arc::new(Mutex::new(crate::netmon::CalibrationState::Idle)),
             draft: InspectorDraft::default(),
-            drag_source_key: None,
+            drag_state: None,
             show_settings: false,
             close_to_tray: true,
             autostart: is_autostart_enabled(),
@@ -542,6 +585,15 @@ impl FastDeckApp {
             confirm_delete_folder: None,
             creating_folder: false,
             new_folder_name: String::new(),
+            renaming_dynamic_id: None,
+            rename_dynamic_buf: String::new(),
+            rename_dynamic_needs_focus: false,
+            confirm_delete_dynamic: None,
+            creating_dynamic: false,
+            new_dynamic_name: String::new(),
+            new_dynamic_proc: String::new(),
+            dynamic_proc_edit_id: None,
+            dynamic_proc_edit_buf: String::new(),
             toast: None,
             force_quit: false,
             update_state,
@@ -575,8 +627,8 @@ impl FastDeckApp {
 
     fn reload_draft_from_shared(&mut self) {
         let snap = self.snapshot();
-        let page = active_page_ref(&snap);
-        let kc = page.and_then(|p| p.keys.iter().find(|k| k.index == self.selected_key));
+        let keys = active_keys_ref(&snap);
+        let kc = keys.and_then(|ks| ks.iter().find(|k| k.index == self.selected_key));
         self.draft = InspectorDraft::from_key(self.selected_key, kc);
     }
 
@@ -586,17 +638,22 @@ impl FastDeckApp {
         let count = cols * rows;
         let w = snap.device.key_width.max(72);
         let h = snap.device.key_height.max(72);
-        let page = active_page_ref(snap);
+        let keys = active_keys_ref(snap);
 
         for i in 0..count {
-            let kc_opt = page.and_then(|p| p.keys.iter().find(|k| k.index == i));
+            let kc_opt = keys.and_then(|ks| ks.iter().find(|k| k.index == i));
             let Some(kc) = kc_opt else {
                 self.textures.remove(&i);
                 continue;
             };
-            // Only generate full-tile raster textures for custom images or live widgets;
+            let has_bundled_png = kc
+                .icon
+                .as_deref()
+                .and_then(crate::dynamic_render::bundled_discord_icon)
+                .is_some();
+            // Only generate full-tile raster textures for custom images, bundled PNG icons, or live widgets;
             // built-in vector keys and Windows app icons are rendered at crisp native DPI!
-            if kc.image.is_none() && kc.widget.is_none() {
+            if kc.image.is_none() && kc.widget.is_none() && !has_bundled_png {
                 self.textures.remove(&i);
                 if kc.icon.is_none() {
                     if let ActionConfig::Open { ref path, .. } = kc.action {
@@ -634,38 +691,15 @@ impl FastDeckApp {
                     self.renderer
                         .render_clock_rgb(&t, &sub, bg, [122, 228, 196], w, h)
                 }
-                Some(WidgetKind::Cpu) => {
-                    let val = format!("{:.0}%", snap.cpu_pct);
-                    let accent = if snap.cpu_pct > 80.0 {
-                        [240, 100, 100]
-                    } else if snap.cpu_pct > 50.0 {
-                        [245, 190, 82]
-                    } else {
-                        [122, 228, 196]
-                    };
-                    self.renderer.render_meter_rgb(
-                        "CPU",
-                        &val,
-                        snap.cpu_pct,
-                        &snap.cpu_history,
-                        bg,
-                        accent,
-                        w,
-                        h,
-                    )
+                Some(WidgetKind::Cpu | WidgetKind::Gpu | WidgetKind::Ram) => {
+                    let metric = kc.widget.unwrap().sys_metric().unwrap();
+                    self.renderer
+                        .sys_graph(metric, kc.gpu.as_deref(), kc.usage.icon_scale, w, h)
                 }
-                Some(WidgetKind::Ram) => {
-                    let val = format!("{:.0}%", snap.sys_ram_pct);
-                    self.renderer.render_meter_rgb(
-                        "RAM",
-                        &val,
-                        snap.sys_ram_pct,
-                        &snap.sys_ram_history,
-                        bg,
-                        [122, 228, 196],
-                        w,
-                        h,
-                    )
+                Some(WidgetKind::Ping | WidgetKind::Download | WidgetKind::Upload) => {
+                    let metric = kc.widget.unwrap().net_metric().unwrap();
+                    self.renderer
+                        .net_graph(metric, &kc.net, kc.usage.icon_scale, w, h)
                 }
                 Some(WidgetKind::Timer) => {
                     let (secs, running) = snap.timers.get(&i).copied().unwrap_or((0, false));
@@ -678,6 +712,16 @@ impl FastDeckApp {
                     };
                     self.renderer.render_clock_rgb(&t, sub, bg, accent, w, h)
                 }
+                Some(kind) if kind.is_discord() || kind.is_lol() => {
+                    crate::dynamic_render::render_dynamic_widget(
+                        kind,
+                        kc.title.as_deref(),
+                        bg,
+                        w,
+                        h,
+                    )
+                }
+                Some(kind) => self.renderer.liquid(kind.provider().unwrap(), kc.usage, w, h),
                 None => self.renderer.render_tile_rgb(&kc.to_tile_spec(false), w, h),
             };
 
@@ -687,18 +731,22 @@ impl FastDeckApp {
         }
     }
 
-    fn mutate_active_page<F: FnOnce(&mut PageConfig)>(&mut self, snap: &SharedState, f: F) {
+    fn mutate_active_keys<F: FnOnce(&mut Vec<KeyConfig>)>(&mut self, snap: &SharedState, f: F) {
         let mut cfg = snap.config.clone();
-        if let Some(fid) = snap.folder_stack.last() {
+        if let Some(ref did) = snap.active_dynamic_id {
+            if let Some(dp) = cfg.dynamic_page_mut(did) {
+                f(&mut dp.keys);
+            }
+        } else if let Some(fid) = snap.folder_stack.last() {
             if let Some(folder) = cfg
                 .folders
                 .iter_mut()
                 .find(|x| x.id.eq_ignore_ascii_case(fid))
             {
-                f(folder);
+                f(&mut folder.keys);
             }
         } else if let Some(page) = cfg.pages.get_mut(snap.current_page_index) {
-            f(page);
+            f(&mut page.keys);
         }
         self.push_config(cfg);
     }
@@ -714,9 +762,119 @@ impl FastDeckApp {
                     .iter()
                     .any(|f| f.id.eq_ignore_ascii_case(fid))
             });
+            if let Some(ref did) = guard.active_dynamic_id {
+                if cfg.dynamic_page_ref(did).is_none() {
+                    guard.active_dynamic_id = None;
+                    guard.dynamic_auto_active = false;
+                }
+            }
             guard.revision = guard.revision.wrapping_add(1);
         }
         let _ = self.tx.send(EngineCmd::UpdateConfig(cfg));
+    }
+
+    fn rename_dynamic_page(&mut self, snap: &SharedState, dynamic_id: &str, new_name: &str) {
+        let clean = new_name.trim();
+        if clean.is_empty() {
+            return;
+        }
+        let mut cfg = snap.config.clone();
+        if let Some(dp) = cfg.dynamic_page_mut(dynamic_id) {
+            dp.name = clean.to_string();
+            self.push_config(cfg);
+            self.set_toast(format!("Renamed dynamic page to '{clean}'"));
+        }
+    }
+
+    fn delete_dynamic_page(&mut self, snap: &SharedState, dynamic_id: &str) {
+        let mut cfg = snap.config.clone();
+        let display = cfg
+            .dynamic_page_ref(dynamic_id)
+            .map(DynamicPageConfig::display_name)
+            .unwrap_or_else(|| dynamic_id.to_string());
+        let before = cfg.dynamic_pages.len();
+        cfg.dynamic_pages
+            .retain(|d| !d.id.eq_ignore_ascii_case(dynamic_id));
+        if cfg.dynamic_pages.len() == before {
+            return;
+        }
+        if self
+            .renaming_dynamic_id
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(dynamic_id))
+        {
+            self.renaming_dynamic_id = None;
+        }
+        self.push_config(cfg);
+        self.set_toast(format!("Deleted dynamic page '{display}'"));
+    }
+
+    fn create_custom_dynamic_page(&mut self, snap: &SharedState, name: &str, proc_csv: &str) {
+        let clean = if name.trim().is_empty() {
+            format!("Dynamic {}", snap.config.dynamic_pages.len() + 1)
+        } else {
+            name.trim().to_string()
+        };
+        let procs: Vec<String> = proc_csv
+            .split([',', ';'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let slug: String = clean
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let id = format!("dynamic-{}-{}", slug, snap.config.dynamic_pages.len() + 1);
+        let mut cfg = snap.config.clone();
+        cfg.dynamic_pages.push(DynamicPageConfig {
+            id: id.clone(),
+            name: clean.clone(),
+            match_processes: procs,
+            match_titles: Vec::new(),
+            enabled: true,
+            match_mode: DynamicMatchMode::Foreground,
+            priority: 10,
+            preset: None,
+            keys: vec![KeyConfig {
+                index: 0,
+                title: Some("Back".into()),
+                title_color: Some("#ffffff".into()),
+                title_align: Some("bottom".into()),
+                font_size: Some(12.5),
+                bg: Some("#1f1f23".into()),
+                image: None,
+                icon: Some("back".into()),
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
+                widget: None,
+                action: ActionConfig::Back,
+            }],
+        });
+        self.push_config(cfg);
+        let _ = self.tx.send(EngineCmd::SelectDynamic(id));
+        self.set_toast(format!("Created dynamic page '{clean}'"));
+    }
+
+    fn add_preset_dynamic_page(&mut self, snap: &SharedState, preset: &str) {
+        let mut page = match preset {
+            "discord" => preset_discord_dynamic_page(),
+            "league" => preset_league_dynamic_page(),
+            _ => return,
+        };
+        let mut cfg = snap.config.clone();
+        if cfg.dynamic_page_ref(&page.id).is_some() {
+            let suffix = cfg.dynamic_pages.len() + 1;
+            page.id = format!("{}-{suffix}", page.id);
+            page.name = format!("{} {suffix}", page.name);
+        }
+        let id = page.id.clone();
+        let name = page.name.clone();
+        cfg.dynamic_pages.push(page);
+        self.push_config(cfg);
+        let _ = self.tx.send(EngineCmd::SelectDynamic(id));
+        self.set_toast(format!("Added '{name}' dynamic page"));
     }
 
     fn rename_folder(&mut self, snap: &SharedState, folder_id: &str, new_name: &str) {
@@ -795,18 +953,18 @@ impl FastDeckApp {
     fn save_draft_to_deck(&mut self, snap: &SharedState) {
         let kc = self.draft.to_key_config();
         let idx = kc.index;
-        self.mutate_active_page(snap, |page| {
-            page.keys.retain(|k| k.index != idx);
-            page.keys.push(kc);
-            page.keys.sort_by_key(|k| k.index);
+        self.mutate_active_keys(snap, |keys| {
+            keys.retain(|k| k.index != idx);
+            keys.push(kc);
+            keys.sort_by_key(|k| k.index);
         });
         self.set_toast(format!("Saved Key {idx} to deck"));
     }
 
     fn clear_selected_key(&mut self, snap: &SharedState) {
         let idx = self.selected_key;
-        self.mutate_active_page(snap, |page| {
-            page.keys.retain(|k| k.index != idx);
+        self.mutate_active_keys(snap, |keys| {
+            keys.retain(|k| k.index != idx);
         });
         self.draft = InspectorDraft::from_key(idx, None);
         self.set_toast(format!("Cleared Key {idx}"));
@@ -816,27 +974,115 @@ impl FastDeckApp {
         if a == b {
             return;
         }
-        self.mutate_active_page(snap, |page| {
-            let ka = page.keys.iter().find(|k| k.index == a).cloned();
-            let kb = page.keys.iter().find(|k| k.index == b).cloned();
-            page.keys.retain(|k| k.index != a && k.index != b);
+        self.mutate_active_keys(snap, |keys| {
+            let ka = keys.iter().find(|k| k.index == a).cloned();
+            let kb = keys.iter().find(|k| k.index == b).cloned();
+            keys.retain(|k| k.index != a && k.index != b);
             if let Some(mut k) = ka {
                 k.index = b;
-                page.keys.push(k);
+                keys.push(k);
             }
             if let Some(mut k) = kb {
                 k.index = a;
-                page.keys.push(k);
+                keys.push(k);
             }
-            page.keys.sort_by_key(|k| k.index);
+            keys.sort_by_key(|k| k.index);
         });
         self.selected_key = b;
         self.set_toast(format!("Swapped Key {a} and Key {b}"));
     }
 
+    fn move_key_to_target(
+        &mut self,
+        snap: &SharedState,
+        origin: PageTarget,
+        origin_index: usize,
+        dst: PageTarget,
+        label: &str,
+    ) {
+        let key_count = (snap.device.cols.max(1) * snap.device.rows.max(1)).max(15);
+        let mut cfg = snap.config.clone();
+        let dst_name = cfg.page_display_name(&dst);
+        match cfg.move_key_to_first_empty(&origin, origin_index, &dst, key_count) {
+            Ok(dest_slot) => {
+                let viewing_origin = active_page_target(snap) == origin;
+                self.push_config(cfg);
+                if viewing_origin && self.selected_key == origin_index {
+                    self.draft = InspectorDraft::from_key(origin_index, None);
+                }
+                self.set_toast(format!("Moved {label} to {dst_name} (Key {dest_slot})"));
+            }
+            Err(reason) => {
+                self.set_toast(format!("{dst_name}: {reason}"));
+            }
+        }
+    }
+
+    fn drop_key_on_slot(
+        &mut self,
+        snap: &SharedState,
+        origin: PageTarget,
+        origin_index: usize,
+        dst_index: usize,
+        label: &str,
+    ) {
+        let current = active_page_target(snap);
+        if origin == current {
+            self.swap_keys(snap, origin_index, dst_index);
+            return;
+        }
+        let mut cfg = snap.config.clone();
+        let dst_name = cfg.page_display_name(&current);
+        match cfg.move_or_swap_key_across(&origin, origin_index, &current, dst_index) {
+            Ok(swapped) => {
+                let moved = cfg
+                    .keys_ref(&current)
+                    .and_then(|ks| ks.iter().find(|k| k.index == dst_index))
+                    .cloned();
+                self.push_config(cfg);
+                self.selected_key = dst_index;
+                self.draft = InspectorDraft::from_key(dst_index, moved.as_ref());
+                if swapped {
+                    self.set_toast(format!("Swapped {label} with {dst_name} Key {dst_index}"));
+                } else {
+                    self.set_toast(format!("Moved {label} to {dst_name} (Key {dst_index})"));
+                }
+            }
+            Err(reason) => {
+                self.set_toast(format!("{dst_name}: {reason}"));
+            }
+        }
+    }
+
     fn apply_preset(&mut self, snap: &SharedState, preset: &str) {
         let idx = self.selected_key;
         let kc = match preset {
+            "codex" | "claude" | "antigravity" | "cpu" | "gpu" | "ram" | "ping" | "download"
+            | "upload" => KeyConfig {
+                index: idx,
+                title: None,
+                title_color: None,
+                title_align: None,
+                font_size: None,
+                bg: None,
+                image: None,
+                icon: None,
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
+                widget: Some(match preset {
+                    "codex" => WidgetKind::Codex,
+                    "claude" => WidgetKind::Claude,
+                    "antigravity" => WidgetKind::Antigravity,
+                    "cpu" => WidgetKind::Cpu,
+                    "gpu" => WidgetKind::Gpu,
+                    "ram" => WidgetKind::Ram,
+                    "ping" => WidgetKind::Ping,
+                    "download" => WidgetKind::Download,
+                    _ => WidgetKind::Upload,
+                }),
+                action: ActionConfig::None,
+            },
             "clock" => KeyConfig {
                 index: idx,
                 title: Some("Clock".into()),
@@ -846,31 +1092,10 @@ impl FastDeckApp {
                 bg: Some("#1f1f23".into()),
                 image: None,
                 icon: Some("clock".into()),
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
                 widget: Some(WidgetKind::Clock),
-                action: ActionConfig::None,
-            },
-            "cpu" => KeyConfig {
-                index: idx,
-                title: Some("CPU".into()),
-                title_color: Some("#ffffff".into()),
-                title_align: Some("bottom".into()),
-                font_size: Some(12.5),
-                bg: Some("#1f1f23".into()),
-                image: None,
-                icon: Some("cpu".into()),
-                widget: Some(WidgetKind::Cpu),
-                action: ActionConfig::None,
-            },
-            "ram" => KeyConfig {
-                index: idx,
-                title: Some("RAM".into()),
-                title_color: Some("#ffffff".into()),
-                title_align: Some("bottom".into()),
-                font_size: Some(12.5),
-                bg: Some("#1f1f23".into()),
-                image: None,
-                icon: Some("ram".into()),
-                widget: Some(WidgetKind::Ram),
                 action: ActionConfig::None,
             },
             "timer" => KeyConfig {
@@ -882,6 +1107,9 @@ impl FastDeckApp {
                 bg: Some("#1f1f23".into()),
                 image: None,
                 icon: Some("timer".into()),
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
                 widget: Some(WidgetKind::Timer),
                 action: ActionConfig::None,
             },
@@ -894,6 +1122,9 @@ impl FastDeckApp {
                 bg: Some("#1f1f23".into()),
                 image: None,
                 icon: Some("screenshot".into()),
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
                 widget: None,
                 action: ActionConfig::Hotkey {
                     modifiers: vec!["Win".into(), "Shift".into()],
@@ -910,6 +1141,9 @@ impl FastDeckApp {
                 bg: Some("#1f1f23".into()),
                 image: None,
                 icon: Some("mute".into()),
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
                 widget: None,
                 action: ActionConfig::Media {
                     command: MediaCommand::Mute,
@@ -924,6 +1158,9 @@ impl FastDeckApp {
                 bg: Some("#1f1f23".into()),
                 image: None,
                 icon: Some("vol_down".into()),
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
                 widget: None,
                 action: ActionConfig::Media {
                     command: MediaCommand::VolumeDown,
@@ -938,6 +1175,9 @@ impl FastDeckApp {
                 bg: Some("#1f1f23".into()),
                 image: None,
                 icon: Some("vol_up".into()),
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
                 widget: None,
                 action: ActionConfig::Media {
                     command: MediaCommand::VolumeUp,
@@ -952,11 +1192,154 @@ impl FastDeckApp {
                 bg: Some("#1f1f23".into()),
                 image: None,
                 icon: Some("play_pause".into()),
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
                 widget: None,
                 action: ActionConfig::Media {
                     command: MediaCommand::PlayPause,
                 },
             },
+            "discord_mute" => KeyConfig {
+                index: idx,
+                title: Some("Mute".into()),
+                title_color: Some("#ffffff".into()),
+                title_align: Some("bottom".into()),
+                font_size: Some(12.0),
+                bg: Some("#0e1016".into()),
+                image: None,
+                icon: None,
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
+                widget: Some(WidgetKind::DiscordMute),
+                action: ActionConfig::Hotkey {
+                    modifiers: vec!["Ctrl".into(), "Shift".into()],
+                    key: Some("M".into()),
+                    vk: None,
+                },
+            },
+            "discord_deafen" => KeyConfig {
+                index: idx,
+                title: Some("Deafen".into()),
+                title_color: Some("#ffffff".into()),
+                title_align: Some("bottom".into()),
+                font_size: Some(12.0),
+                bg: Some("#0e1016".into()),
+                image: None,
+                icon: None,
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
+                widget: Some(WidgetKind::DiscordDeafen),
+                action: ActionConfig::Hotkey {
+                    modifiers: vec!["Ctrl".into(), "Shift".into()],
+                    key: Some("D".into()),
+                    vk: None,
+                },
+            },
+            "discord_share" => KeyConfig {
+                index: idx,
+                title: Some("Share".into()),
+                title_color: Some("#ffffff".into()),
+                title_align: Some("bottom".into()),
+                font_size: Some(12.0),
+                bg: Some("#0e1016".into()),
+                image: None,
+                icon: None,
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
+                widget: Some(WidgetKind::DiscordScreenShare),
+                action: ActionConfig::Hotkey {
+                    modifiers: vec!["Ctrl".into(), "Shift".into()],
+                    key: Some("S".into()),
+                    vk: None,
+                },
+            },
+            "discord_leave" => KeyConfig {
+                index: idx,
+                title: Some("Leave".into()),
+                title_color: Some("#ffffff".into()),
+                title_align: Some("bottom".into()),
+                font_size: Some(12.0),
+                bg: Some("#0e1016".into()),
+                image: None,
+                icon: None,
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
+                widget: Some(WidgetKind::DiscordLeaveCall),
+                action: ActionConfig::Hotkey {
+                    modifiers: vec!["Ctrl".into(), "Shift".into()],
+                    key: Some("E".into()),
+                    vk: None,
+                },
+            },
+            "discord_soundboard" => KeyConfig {
+                index: idx,
+                title: Some("Soundboard".into()),
+                title_color: Some("#ffffff".into()),
+                title_align: Some("bottom".into()),
+                font_size: Some(12.0),
+                bg: Some("#0e1016".into()),
+                image: None,
+                icon: None,
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
+                widget: Some(WidgetKind::DiscordSoundboard),
+                action: ActionConfig::Hotkey {
+                    modifiers: vec!["Ctrl".into(), "Shift".into()],
+                    key: Some("B".into()),
+                    vk: None,
+                },
+            },
+            "discord_status" => KeyConfig {
+                index: idx,
+                title: Some("Voice".into()),
+                title_color: Some("#ffffff".into()),
+                title_align: Some("bottom".into()),
+                font_size: Some(12.0),
+                bg: Some("#0e1016".into()),
+                image: None,
+                icon: None,
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
+                widget: Some(WidgetKind::DiscordStatus),
+                action: ActionConfig::None,
+            },
+            "lol_objectives" | "lol_dragon" | "lol_baron" | "lol_nexus" | "lol_inhibitors"
+            | "lol_cs" | "lol_gold" | "lol_kda" | "lol_ally_team" | "lol_enemy_team" => {
+                let w = match preset {
+                    "lol_objectives" => WidgetKind::LolObjectives,
+                    "lol_dragon" => WidgetKind::LolDragon,
+                    "lol_baron" => WidgetKind::LolBaron,
+                    "lol_nexus" => WidgetKind::LolNexus,
+                    "lol_inhibitors" => WidgetKind::LolInhibitors,
+                    "lol_cs" => WidgetKind::LolCs,
+                    "lol_gold" => WidgetKind::LolGold,
+                    "lol_kda" => WidgetKind::LolKda,
+                    "lol_ally_team" => WidgetKind::LolAllyTeam,
+                    _ => WidgetKind::LolEnemyTeam,
+                };
+                KeyConfig {
+                    index: idx,
+                    title: None,
+                    title_color: None,
+                    title_align: None,
+                    font_size: None,
+                    bg: Some("#0e1016".into()),
+                    image: None,
+                    icon: None,
+                    usage: Default::default(),
+                    gpu: None,
+                    net: Default::default(),
+                    widget: Some(w),
+                    action: ActionConfig::None,
+                }
+            }
             "sleep" => KeyConfig {
                 index: idx,
                 title: Some("Sleep".into()),
@@ -966,16 +1349,19 @@ impl FastDeckApp {
                 bg: Some("#1f1f23".into()),
                 image: None,
                 icon: Some("sleep".into()),
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
                 widget: None,
                 action: ActionConfig::Sleep,
             },
             _ => return,
         };
         self.draft = InspectorDraft::from_key(idx, Some(&kc));
-        self.mutate_active_page(snap, |page| {
-            page.keys.retain(|k| k.index != idx);
-            page.keys.push(kc);
-            page.keys.sort_by_key(|k| k.index);
+        self.mutate_active_keys(snap, |keys| {
+            keys.retain(|k| k.index != idx);
+            keys.push(kc);
+            keys.sort_by_key(|k| k.index);
         });
         self.set_toast(format!("Assigned {preset} to Key {idx}"));
     }
@@ -1008,6 +1394,9 @@ impl FastDeckApp {
                 bg: Some("#1f1f23".into()),
                 image: None,
                 icon: Some("back".into()),
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
                 widget: None,
                 action: ActionConfig::Back,
             }],
@@ -1024,6 +1413,9 @@ impl FastDeckApp {
                 bg: Some("#1f1f23".into()),
                 image: None,
                 icon: Some("folder".into()),
+                usage: Default::default(),
+                gpu: None,
+                net: Default::default(),
                 widget: None,
                 action: ActionConfig::Folder {
                     folder_id: id.clone(),
@@ -1084,8 +1476,8 @@ impl eframe::App for FastDeckApp {
             self.last_revision = snap.revision;
             self.renderer.clear_caches();
             self.refresh_textures(ctx, &snap);
-            let page = active_page_ref(&snap);
-            let kc = page.and_then(|p| p.keys.iter().find(|k| k.index == self.selected_key));
+            let keys = active_keys_ref(&snap);
+            let kc = keys.and_then(|ks| ks.iter().find(|k| k.index == self.selected_key));
             if !self.draft.recording_hotkey {
                 self.draft = InspectorDraft::from_key(self.selected_key, kc);
             }
@@ -1282,6 +1674,55 @@ impl eframe::App for FastDeckApp {
             .show(ctx, |ui| {
                 self.ui_center_canvas(ui, &snap);
             });
+
+        // Floating drag ghost pill & drag cleanup after all panels processed drops
+        if let Some(ref drag) = self.drag_state {
+            if ctx.input(|i| i.pointer.any_released() || i.key_pressed(egui::Key::Escape)) {
+                self.drag_state = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(16));
+                if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                    let painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::new("key_drag_ghost"),
+                    ));
+                    let subtitle = if drag.hover_target.is_some() {
+                        "Drop to move · Hold to open"
+                    } else {
+                        "Drop on a key or sidebar page"
+                    };
+                    let title_txt = format!("Moving: {}", drag.label);
+                    let pill_w = (title_txt.len() as f32 * 7.2 + 28.0).clamp(155.0, 230.0);
+                    let pill_rect =
+                        Rect::from_min_size(pos + vec2(14.0, 14.0), vec2(pill_w, 42.0));
+                    painter.rect_filled(
+                        pill_rect,
+                        CornerRadius::same(8),
+                        Color32::from_rgba_unmultiplied(20, 24, 31, 240),
+                    );
+                    painter.rect_stroke(
+                        pill_rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.25_f32, Theme::ACCENT),
+                        StrokeKind::Inside,
+                    );
+                    painter.text(
+                        pos2(pill_rect.left() + 10.0, pill_rect.top() + 13.0),
+                        egui::Align2::LEFT_CENTER,
+                        title_txt,
+                        FontId::proportional(12.0),
+                        Theme::TEXT_PRIMARY,
+                    );
+                    painter.text(
+                        pos2(pill_rect.left() + 10.0, pill_rect.top() + 29.0),
+                        egui::Align2::LEFT_CENTER,
+                        subtitle,
+                        FontId::proportional(10.5),
+                        Theme::ACCENT,
+                    );
+                }
+            }
+        }
 
         // Crisp 1px window border when not maximized
         let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -1610,7 +2051,7 @@ impl FastDeckApp {
                             draw_icon(ui.painter(), r, icon, Theme::TEXT_MUTED, 1.35);
                             ui.label(RichText::new(text).color(Theme::TEXT_SECONDARY).size(11.8));
                         };
-                        draw_hint(ui, Icon::MoveArrows, "Drag keys to swap");
+                        draw_hint(ui, Icon::MoveArrows, "Drag keys to swap or move to pages");
                         ui.label(RichText::new("·").color(Theme::TEXT_MUTED).size(12.0));
                         draw_hint(ui, Icon::MouseClick, "Click to edit");
                         ui.label(RichText::new("·").color(Theme::TEXT_MUTED).size(12.0));
@@ -1699,9 +2140,16 @@ impl FastDeckApp {
                         });
                         ui.add_space(4.0);
 
+                        let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+                        let pointer_released = ui.input(|i| i.pointer.any_released());
+                        let is_dragging = self.drag_state.is_some();
+                        let mut hovered_sidebar_target: Option<PageTarget> = None;
+                        let mut drop_sidebar_target: Option<PageTarget> = None;
+
                         for (idx, p) in snap.config.pages.iter().enumerate() {
-                            let active =
-                                snap.folder_stack.is_empty() && idx == snap.current_page_index;
+                            let active = snap.active_dynamic_id.is_none()
+                                && snap.folder_stack.is_empty()
+                                && idx == snap.current_page_index;
                             let label = if p.name.is_empty() {
                                 if idx == 0 {
                                     "Home".into()
@@ -1712,7 +2160,26 @@ impl FastDeckApp {
                                 p.name.clone()
                             };
                             let icon = if idx == 0 { Icon::Home } else { Icon::Page };
-                            if sidebar_nav_item(ui, icon, &label, active).clicked() {
+                            let resp = sidebar_nav_item(ui, icon, &label, active);
+                            let target = PageTarget::Page(idx);
+                            let can_drop = is_dragging && !active;
+                            if can_drop && pointer_pos.is_some_and(|pt| resp.rect.contains(pt)) {
+                                ui.painter().rect_filled(
+                                    resp.rect,
+                                    CornerRadius::same(7),
+                                    Theme::ACCENT_SOFT,
+                                );
+                                ui.painter().rect_stroke(
+                                    resp.rect,
+                                    CornerRadius::same(7),
+                                    Stroke::new(1.5_f32, Theme::ACCENT),
+                                    StrokeKind::Inside,
+                                );
+                                hovered_sidebar_target = Some(target.clone());
+                                if pointer_released {
+                                    drop_sidebar_target = Some(target);
+                                }
+                            } else if resp.clicked() && !is_dragging {
                                 self.renaming_page = false;
                                 let _ = self.tx.send(EngineCmd::SelectPage(idx));
                             }
@@ -1781,7 +2248,11 @@ impl FastDeckApp {
                             });
                         }
 
-                        let active_folder_id = snap.folder_stack.last().map(|s| s.as_str());
+                        let active_folder_id = if snap.active_dynamic_id.is_none() {
+                            snap.folder_stack.last().map(|s| s.as_str())
+                        } else {
+                            None
+                        };
                         for f in &snap.config.folders {
                             let fname = folder_display_name(&snap.config, &f.id);
                             let active = active_folder_id
@@ -1849,7 +2320,27 @@ impl FastDeckApp {
                                     active,
                                     true,
                                 );
-                                if row.clicked {
+                                let ftarget = PageTarget::Folder(f.id.clone());
+                                let can_drop = is_dragging && !active;
+                                if can_drop
+                                    && pointer_pos.is_some_and(|pt| row.row_resp.rect.contains(pt))
+                                {
+                                    ui.painter().rect_filled(
+                                        row.row_resp.rect,
+                                        CornerRadius::same(7),
+                                        Theme::ACCENT_SOFT,
+                                    );
+                                    ui.painter().rect_stroke(
+                                        row.row_resp.rect,
+                                        CornerRadius::same(7),
+                                        Stroke::new(1.5_f32, Theme::ACCENT),
+                                        StrokeKind::Inside,
+                                    );
+                                    hovered_sidebar_target = Some(ftarget.clone());
+                                    if pointer_released {
+                                        drop_sidebar_target = Some(ftarget);
+                                    }
+                                } else if row.clicked && !is_dragging {
                                     self.renaming_page = false;
                                     let _ = self.tx.send(EngineCmd::SwitchFolder(f.id.clone()));
                                 }
@@ -1934,14 +2425,425 @@ impl FastDeckApp {
                                 ui.add_space(3.0);
                             }
                         }
+
+                        ui.add_space(18.0);
+
+                        // === DYNAMIC PAGES SECTION (3rd sidebar section) ===
+                        ui.horizontal(|ui| {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Dynamic")
+                                    .strong()
+                                    .size(13.0)
+                                    .color(Theme::TEXT_PRIMARY),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let add_dyn_popup_id = ui.make_persistent_id("add_dynamic_popup");
+                                let plus_resp = icon_button(
+                                    ui,
+                                    Icon::Plus,
+                                    vec2(22.0, 22.0),
+                                    13.0,
+                                    self.creating_dynamic,
+                                    false,
+                                )
+                                .on_hover_text("Add dynamic page");
+                                if plus_resp.clicked() {
+                                    ui.memory_mut(|m| m.toggle_popup(add_dyn_popup_id));
+                                }
+                                egui::popup_below_widget(
+                                    ui,
+                                    add_dyn_popup_id,
+                                    &plus_resp,
+                                    egui::PopupCloseBehavior::CloseOnClickOutside,
+                                    |ui| {
+                                        ui.set_min_width(176.0);
+                                        if ui.button("Discord preset").clicked() {
+                                            self.add_preset_dynamic_page(snap, "discord");
+                                            ui.memory_mut(|m| m.close_popup());
+                                        }
+                                        if ui.button("League of Legends preset").clicked() {
+                                            self.add_preset_dynamic_page(snap, "league");
+                                            ui.memory_mut(|m| m.close_popup());
+                                        }
+                                        h_divider(ui);
+                                        if ui.button("Custom dynamic page...").clicked() {
+                                            self.creating_dynamic = true;
+                                            self.new_dynamic_name.clear();
+                                            self.new_dynamic_proc.clear();
+                                            ui.memory_mut(|m| m.close_popup());
+                                        }
+                                    },
+                                );
+
+                                // Global Auto-Switch quick toggle dot
+                                let auto_on = snap.config.dynamic_auto_switch;
+                                let (ar, aresp) =
+                                    ui.allocate_exact_size(vec2(38.0, 20.0), Sense::click());
+                                if ui.is_rect_visible(ar) {
+                                    let p = ui.painter();
+                                    let (bg, border, fg) = if auto_on {
+                                        (Theme::ACCENT_SOFT, Theme::ACCENT_BORDER, Theme::ACCENT)
+                                    } else {
+                                        (Theme::BG_INPUT, Theme::BORDER_CONTROL, Theme::TEXT_MUTED)
+                                    };
+                                    p.rect_filled(ar, CornerRadius::same(10), bg);
+                                    p.rect_stroke(
+                                        ar,
+                                        CornerRadius::same(10),
+                                        Stroke::new(1.0_f32, border),
+                                        StrokeKind::Inside,
+                                    );
+                                    p.text(
+                                        ar.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        if auto_on { "Auto" } else { "Off" },
+                                        FontId::proportional(10.5),
+                                        fg,
+                                    );
+                                }
+                                if aresp
+                                    .on_hover_text(if auto_on {
+                                        "Auto-switch enabled (click to pause)"
+                                    } else {
+                                        "Auto-switch paused (click to enable)"
+                                    })
+                                    .clicked()
+                                {
+                                    let mut cfg = snap.config.clone();
+                                    cfg.dynamic_auto_switch = !cfg.dynamic_auto_switch;
+                                    let enabled_now = cfg.dynamic_auto_switch;
+                                    self.push_config(cfg);
+                                    self.set_toast(if enabled_now {
+                                        "Dynamic auto-switch enabled"
+                                    } else {
+                                        "Dynamic auto-switch paused"
+                                    });
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+
+                        if self.creating_dynamic {
+                            Frame::new()
+                                .fill(Theme::BG_INPUT)
+                                .corner_radius(CornerRadius::same(7))
+                                .inner_margin(Margin::same(6))
+                                .stroke(Stroke::new(1.0_f32, Theme::BORDER_CONTROL))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.new_dynamic_name)
+                                            .hint_text("Page name...")
+                                            .desired_width(ui.available_width()),
+                                    );
+                                    ui.add_space(4.0);
+                                    let proc_resp = ui.add(
+                                        egui::TextEdit::singleline(&mut self.new_dynamic_proc)
+                                            .hint_text("Process (e.g. Spotify.exe)")
+                                            .desired_width(ui.available_width()),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        if primary_mint_button(
+                                            ui,
+                                            Icon::Check,
+                                            "Add",
+                                            vec2(72.0, 24.0),
+                                        )
+                                        .clicked()
+                                            || (proc_resp.lost_focus()
+                                                && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                        {
+                                            let n = self.new_dynamic_name.clone();
+                                            let pr = self.new_dynamic_proc.clone();
+                                            self.creating_dynamic = false;
+                                            self.new_dynamic_name.clear();
+                                            self.new_dynamic_proc.clear();
+                                            self.create_custom_dynamic_page(snap, &n, &pr);
+                                        }
+                                        if ui.small_button("Cancel").clicked() {
+                                            self.creating_dynamic = false;
+                                        }
+                                    });
+                                });
+                            ui.add_space(4.0);
+                        }
+
+                        if snap.config.dynamic_pages.is_empty() && !self.creating_dynamic {
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new("No dynamic pages")
+                                        .size(12.0)
+                                        .color(Theme::TEXT_MUTED),
+                                );
+                            });
+                        }
+
+                        for d in &snap.config.dynamic_pages {
+                            let dname = d.display_name();
+                            let active = snap
+                                .active_dynamic_id
+                                .as_deref()
+                                .is_some_and(|cur| cur.eq_ignore_ascii_case(&d.id));
+                            let detected = snap
+                                .detected_dynamic_id
+                                .as_deref()
+                                .is_some_and(|det| det.eq_ignore_ascii_case(&d.id));
+                            let is_renaming = self
+                                .renaming_dynamic_id
+                                .as_deref()
+                                .is_some_and(|id| id.eq_ignore_ascii_case(&d.id));
+
+                            if is_renaming {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let te = ui.add(
+                                        egui::TextEdit::singleline(&mut self.rename_dynamic_buf)
+                                            .desired_width((ui.available_width() - 52.0).max(70.0))
+                                            .hint_text("Dynamic page name..."),
+                                    );
+                                    if self.rename_dynamic_needs_focus {
+                                        te.request_focus();
+                                        self.rename_dynamic_needs_focus = false;
+                                    }
+                                    let pressed_enter = ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                        && (te.has_focus() || te.lost_focus());
+                                    let pressed_esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+                                    if icon_button(
+                                        ui,
+                                        Icon::Check,
+                                        vec2(22.0, 24.0),
+                                        13.0,
+                                        true,
+                                        false,
+                                    )
+                                    .on_hover_text("Save name")
+                                    .clicked()
+                                        || pressed_enter
+                                    {
+                                        let new_name = self.rename_dynamic_buf.clone();
+                                        self.renaming_dynamic_id = None;
+                                        self.rename_dynamic_page(snap, &d.id, &new_name);
+                                    }
+                                    if icon_button(
+                                        ui,
+                                        Icon::Close,
+                                        vec2(22.0, 24.0),
+                                        11.0,
+                                        false,
+                                        false,
+                                    )
+                                    .on_hover_text("Cancel")
+                                    .clicked()
+                                        || pressed_esc
+                                    {
+                                        self.renaming_dynamic_id = None;
+                                    }
+                                });
+                            } else {
+                                let row = sidebar_managed_item(
+                                    ui,
+                                    &format!("dyn_row_{}", d.id),
+                                    Icon::Bolt,
+                                    &dname,
+                                    active,
+                                    true,
+                                );
+                                // Live detection status dot on the left edge of the bolt icon
+                                if detected || !d.enabled {
+                                    let dot_col = if detected {
+                                        Color32::from_rgb(80, 228, 152)
+                                    } else {
+                                        Theme::TEXT_MUTED
+                                    };
+                                    ui.painter().circle_filled(
+                                        pos2(row.row_resp.rect.left() + 6.0, row.row_resp.rect.center().y),
+                                        2.8,
+                                        dot_col,
+                                    );
+                                }
+                                let dtarget = PageTarget::Dynamic(d.id.clone());
+                                let can_drop = is_dragging && !active;
+                                if can_drop
+                                    && pointer_pos.is_some_and(|pt| row.row_resp.rect.contains(pt))
+                                {
+                                    ui.painter().rect_filled(
+                                        row.row_resp.rect,
+                                        CornerRadius::same(7),
+                                        Theme::ACCENT_SOFT,
+                                    );
+                                    ui.painter().rect_stroke(
+                                        row.row_resp.rect,
+                                        CornerRadius::same(7),
+                                        Stroke::new(1.5_f32, Theme::ACCENT),
+                                        StrokeKind::Inside,
+                                    );
+                                    hovered_sidebar_target = Some(dtarget.clone());
+                                    if pointer_released {
+                                        drop_sidebar_target = Some(dtarget);
+                                    }
+                                } else if row.clicked && !is_dragging {
+                                    self.renaming_page = false;
+                                    let _ = self.tx.send(EngineCmd::SelectDynamic(d.id.clone()));
+                                }
+                                if row.rename_clicked || row.row_resp.double_clicked() {
+                                    self.renaming_dynamic_id = Some(d.id.clone());
+                                    self.rename_dynamic_buf = dname.clone();
+                                    self.rename_dynamic_needs_focus = true;
+                                    self.confirm_delete_dynamic = None;
+                                }
+                                if row.delete_clicked {
+                                    self.confirm_delete_dynamic = Some((d.id.clone(), dname.clone()));
+                                    self.renaming_dynamic_id = None;
+                                }
+                                row.row_resp.context_menu(|ui| {
+                                    if ui
+                                        .button(if d.enabled {
+                                            "Disable auto-switch"
+                                        } else {
+                                            "Enable auto-switch"
+                                        })
+                                        .clicked()
+                                    {
+                                        let mut cfg = snap.config.clone();
+                                        if let Some(dp) = cfg.dynamic_page_mut(&d.id) {
+                                            dp.enabled = !dp.enabled;
+                                        }
+                                        self.push_config(cfg);
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Rename dynamic page").clicked() {
+                                        self.renaming_dynamic_id = Some(d.id.clone());
+                                        self.rename_dynamic_buf = dname.clone();
+                                        self.rename_dynamic_needs_focus = true;
+                                        self.confirm_delete_dynamic = None;
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .button(
+                                            RichText::new("Delete dynamic page")
+                                                .color(Theme::DANGER_RED),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.confirm_delete_dynamic =
+                                            Some((d.id.clone(), dname.clone()));
+                                        self.renaming_dynamic_id = None;
+                                        ui.close_menu();
+                                    }
+                                });
+                            }
+
+                            // Inline delete confirmation right under the dynamic page row
+                            if self
+                                .confirm_delete_dynamic
+                                .as_ref()
+                                .is_some_and(|(id, _)| id.eq_ignore_ascii_case(&d.id))
+                            {
+                                Frame::new()
+                                    .fill(Theme::DANGER_BG)
+                                    .corner_radius(CornerRadius::same(7))
+                                    .inner_margin(Margin::symmetric(8, 6))
+                                    .stroke(Stroke::new(1.0_f32, Theme::DANGER_BORDER))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(format!("Delete '{dname}'?"))
+                                                .size(11.5)
+                                                .color(Color32::from_rgb(255, 200, 200)),
+                                        );
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            let del_btn = egui::Button::new(
+                                                RichText::new("Delete")
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(Color32::from_rgb(190, 56, 62))
+                                            .corner_radius(CornerRadius::same(5));
+                                            if ui.add(del_btn).clicked() {
+                                                self.confirm_delete_dynamic = None;
+                                                self.delete_dynamic_page(snap, &d.id);
+                                            }
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Cancel").size(11.5),
+                                                    )
+                                                    .corner_radius(CornerRadius::same(5)),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.confirm_delete_dynamic = None;
+                                            }
+                                        });
+                                    });
+                                ui.add_space(3.0);
+                            }
+                        }
+
+                        // Apply direct sidebar drop or hover-to-open page switching
+                        if let Some(dst) = drop_sidebar_target {
+                            if let Some(drag) = self.drag_state.take() {
+                                self.move_key_to_target(
+                                    snap,
+                                    drag.origin,
+                                    drag.origin_index,
+                                    dst,
+                                    &drag.label,
+                                );
+                            }
+                        } else if let Some(drag) = self.drag_state.as_mut() {
+                            if hovered_sidebar_target == drag.hover_target {
+                                if let Some(ref target) = drag.hover_target {
+                                    if drag
+                                        .hover_since
+                                        .is_some_and(|t| t.elapsed() >= Duration::from_millis(600))
+                                    {
+                                        match target {
+                                            PageTarget::Page(idx) => {
+                                                let _ = self.tx.send(EngineCmd::SelectPage(*idx));
+                                            }
+                                            PageTarget::Folder(fid) => {
+                                                let _ = self
+                                                    .tx
+                                                    .send(EngineCmd::SwitchFolder(fid.clone()));
+                                            }
+                                            PageTarget::Dynamic(did) => {
+                                                let _ = self
+                                                    .tx
+                                                    .send(EngineCmd::SelectDynamic(did.clone()));
+                                            }
+                                        }
+                                        drag.hover_target = None;
+                                        drag.hover_since = None;
+                                    }
+                                }
+                            } else {
+                                drag.hover_target = hovered_sidebar_target;
+                                drag.hover_since =
+                                    drag.hover_target.as_ref().map(|_| Instant::now());
+                            }
+                        }
                     });
             });
     }
 
     fn ui_center_canvas(&mut self, ui: &mut egui::Ui, snap: &SharedState) {
-        // === PAGE / FOLDER TITLE HEADER ===
-        let in_folder = !snap.folder_stack.is_empty();
-        let current_title = if let Some(fid) = snap.folder_stack.last() {
+        // === PAGE / FOLDER / DYNAMIC TITLE HEADER ===
+        let active_dyn = snap
+            .active_dynamic_id
+            .as_deref()
+            .and_then(|id| snap.config.dynamic_page_ref(id))
+            .cloned();
+        let in_dynamic = active_dyn.is_some();
+        let in_folder = !in_dynamic && !snap.folder_stack.is_empty();
+        let current_title = if let Some(ref dp) = active_dyn {
+            dp.display_name()
+        } else if let Some(fid) = snap.folder_stack.last() {
             folder_display_name(&snap.config, fid)
         } else {
             snap.config
@@ -1962,7 +2864,14 @@ impl FastDeckApp {
         };
 
         ui.horizontal(|ui| {
-            if in_folder {
+            if in_dynamic {
+                if icon_button(ui, Icon::Back, vec2(28.0, 28.0), 16.0, false, false)
+                    .on_hover_text("Return to regular page")
+                    .clicked()
+                {
+                    let _ = self.tx.send(EngineCmd::ReturnFromDynamic);
+                }
+            } else if in_folder {
                 if icon_button(ui, Icon::Back, vec2(28.0, 28.0), 16.0, false, false)
                     .on_hover_text("Back to parent")
                     .clicked()
@@ -1982,7 +2891,9 @@ impl FastDeckApp {
                 {
                     let new_name = self.rename_page_buf.trim().to_string();
                     if !new_name.is_empty() {
-                        if let Some(fid) = snap.folder_stack.last() {
+                        if let Some(ref dp) = active_dyn {
+                            self.rename_dynamic_page(snap, &dp.id, &new_name);
+                        } else if let Some(fid) = snap.folder_stack.last() {
                             self.rename_folder(snap, fid, &new_name);
                         } else {
                             let mut cfg = snap.config.clone();
@@ -1998,6 +2909,10 @@ impl FastDeckApp {
                     self.renaming_page = false;
                 }
             } else {
+                if in_dynamic {
+                    let (br, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                    draw_icon(ui.painter(), br, Icon::Bolt, Theme::ACCENT, 1.8);
+                }
                 ui.label(
                     RichText::new(&current_title)
                         .strong()
@@ -2018,14 +2933,50 @@ impl FastDeckApp {
                     &dots_resp,
                     egui::PopupCloseBehavior::CloseOnClickOutside,
                     |ui| {
-                        ui.set_min_width(150.0);
-                        let kind = if in_folder { "Folder" } else { "Page" };
+                        ui.set_min_width(160.0);
+                        let kind = if in_dynamic {
+                            "Dynamic Page"
+                        } else if in_folder {
+                            "Folder"
+                        } else {
+                            "Page"
+                        };
                         if ui.button(format!("Rename {kind}")).clicked() {
                             self.rename_page_buf = current_title.clone();
                             self.renaming_page = true;
                             ui.memory_mut(|m| m.close_popup());
                         }
-                        if in_folder {
+                        if let Some(ref dp) = active_dyn {
+                            if let Some(ref preset) = dp.preset {
+                                if ui.button("Reset keys to preset").clicked() {
+                                    let fresh = match preset.as_str() {
+                                        "discord" => Some(preset_discord_dynamic_page()),
+                                        "league" => Some(preset_league_dynamic_page()),
+                                        _ => None,
+                                    };
+                                    if let Some(fresh_dp) = fresh {
+                                        let mut cfg = snap.config.clone();
+                                        if let Some(cur) = cfg.dynamic_page_mut(&dp.id) {
+                                            cur.keys = fresh_dp.keys;
+                                            cur.match_processes = fresh_dp.match_processes;
+                                        }
+                                        self.push_config(cfg);
+                                        self.set_toast("Reset dynamic page keys to default preset");
+                                    }
+                                    ui.memory_mut(|m| m.close_popup());
+                                }
+                            }
+                            if ui
+                                .button(
+                                    RichText::new("Delete Dynamic Page").color(Theme::DANGER_RED),
+                                )
+                                .clicked()
+                            {
+                                self.confirm_delete_dynamic =
+                                    Some((dp.id.clone(), current_title.clone()));
+                                ui.memory_mut(|m| m.close_popup());
+                            }
+                        } else if in_folder {
                             if ui
                                 .button(RichText::new("Delete Folder").color(Theme::DANGER_RED))
                                 .clicked()
@@ -2047,17 +2998,154 @@ impl FastDeckApp {
                         }
                     },
                 );
+
+                // Right-aligned Push / Demo Match actions for Dynamic Pages
+                if let Some(ref dp) = active_dyn {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary_mint_button(ui, Icon::Refresh, "Push to Deck", vec2(114.0, 28.0))
+                            .on_hover_text("Push this dynamic page to your Stream Deck immediately")
+                            .clicked()
+                        {
+                            let _ = self.tx.send(EngineCmd::SelectDynamic(dp.id.clone()));
+                            let _ = self.tx.send(EngineCmd::ForceRefresh);
+                            self.set_toast(format!("Pushed '{}' to Stream Deck", dp.display_name()));
+                        }
+
+                        let has_lol = dp.preset.as_deref() == Some("league")
+                            || dp.keys.iter().any(|k| k.widget.is_some_and(WidgetKind::is_lol));
+                        if has_lol {
+                            let demo_lbl = if snap.lol_demo_mode {
+                                "Stop Demo"
+                            } else {
+                                "Demo Match"
+                            };
+                            if outlined_icon_button(
+                                ui,
+                                Icon::Play,
+                                demo_lbl,
+                                vec2(102.0, 28.0),
+                                snap.lol_demo_mode,
+                            )
+                            .on_hover_text("Preview live ticking League widgets out of game (tap champion keys to test ult timers!)")
+                            .clicked()
+                            {
+                                let _ = self.tx.send(EngineCmd::ToggleLolDemo);
+                            }
+                        }
+                    });
+                }
             }
         });
 
-        ui.add_space(16.0);
+        // === DYNAMIC PAGE RULE BAR ===
+        if let Some(ref dp) = active_dyn {
+            ui.add_space(8.0);
+            if self.dynamic_proc_edit_id.as_deref() != Some(dp.id.as_str()) {
+                self.dynamic_proc_edit_id = Some(dp.id.clone());
+                self.dynamic_proc_edit_buf = dp.match_processes.join(", ");
+            }
+            Frame::new()
+                .fill(Theme::BG_SURFACE)
+                .corner_radius(CornerRadius::same(9))
+                .inner_margin(Margin::symmetric(12, 7))
+                .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+
+                        let mut en = dp.enabled;
+                        if ui.checkbox(&mut en, "Auto-switch").changed() {
+                            let mut cfg = snap.config.clone();
+                            if let Some(cur) = cfg.dynamic_page_mut(&dp.id) {
+                                cur.enabled = en;
+                            }
+                            self.push_config(cfg);
+                        }
+
+                        v_divider(ui, 16.0);
+
+                        let mode_lbl = match dp.match_mode {
+                            DynamicMatchMode::Foreground => "When focused",
+                            DynamicMatchMode::Running => "While running",
+                        };
+                        if ui
+                            .small_button(mode_lbl)
+                            .on_hover_text("Click to toggle between Foreground window match and Background Running process match")
+                            .clicked()
+                        {
+                            let mut cfg = snap.config.clone();
+                            if let Some(cur) = cfg.dynamic_page_mut(&dp.id) {
+                                cur.match_mode = match cur.match_mode {
+                                    DynamicMatchMode::Foreground => DynamicMatchMode::Running,
+                                    DynamicMatchMode::Running => DynamicMatchMode::Foreground,
+                                };
+                            }
+                            self.push_config(cfg);
+                        }
+
+                        v_divider(ui, 16.0);
+
+                        ui.label(RichText::new("Apps:").size(11.5).color(Theme::TEXT_MUTED));
+                        let te = ui.add(
+                            egui::TextEdit::singleline(&mut self.dynamic_proc_edit_buf)
+                                .desired_width(185.0)
+                                .hint_text("Discord.exe, ..."),
+                        );
+                        if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            || ui.small_button("Set").clicked()
+                        {
+                            let parsed: Vec<String> = self
+                                .dynamic_proc_edit_buf
+                                .split([',', ';'])
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            let mut cfg = snap.config.clone();
+                            if let Some(cur) = cfg.dynamic_page_mut(&dp.id) {
+                                cur.match_processes = parsed;
+                            }
+                            self.push_config(cfg);
+                            self.set_toast("Updated dynamic page app trigger");
+                        }
+
+                        // Live match / detection status pill
+                        let is_detected = snap
+                            .detected_dynamic_id
+                            .as_deref()
+                            .is_some_and(|id| id.eq_ignore_ascii_case(&dp.id));
+                        let is_league = dp.preset.as_deref() == Some("league")
+                            || dp.keys.iter().any(|k| k.widget.is_some_and(WidgetKind::is_lol));
+                        let (status_txt, status_col) = if is_league && snap.lol_demo_mode {
+                            ("DEMO MATCH", Theme::WARN_AMBER)
+                        } else if is_league && snap.lol_connected {
+                            ("LIVE MATCH", Theme::ACCENT)
+                        } else if is_detected {
+                            ("MATCHED", Theme::ACCENT)
+                        } else if !dp.enabled || !snap.config.dynamic_auto_switch {
+                            ("PAUSED", Theme::TEXT_MUTED)
+                        } else {
+                            ("STANDBY", Theme::TEXT_SECONDARY)
+                        };
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(status_txt)
+                                    .size(11.0)
+                                    .strong()
+                                    .color(status_col),
+                            );
+                        });
+                    });
+                });
+        }
+
+        ui.add_space(if in_dynamic { 10.0 } else { 16.0 });
 
         // === STREAM DECK BEZEL & KEY GRID ===
         self.ui_deck_grid(ui, snap);
 
-        ui.add_space(20.0);
+        ui.add_space(16.0);
         h_divider(ui);
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
         // === QUICK ASSIGN BAR ===
         self.ui_presets_bar(ui, snap);
@@ -2077,8 +3165,11 @@ impl FastDeckApp {
             .clamp(68.0, 112.0);
         let key_size = Vec2::splat(key_side);
 
-        let page = active_page_ref(snap);
-        let mut drop_pair: Option<(usize, usize)> = None;
+        let keys = active_keys_ref(snap);
+        let current_target = active_page_target(snap);
+        let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+        let pointer_released = ui.input(|i| i.pointer.any_released());
+        let mut drop_slot: Option<usize> = None;
 
         ui.vertical_centered(|ui| {
             Frame::new()
@@ -2094,16 +3185,19 @@ impl FastDeckApp {
                                 for c in 0..cols {
                                     let idx = r * cols + c;
                                     let kc_opt =
-                                        page.and_then(|p| p.keys.iter().find(|k| k.index == idx));
+                                        keys.and_then(|ks| ks.iter().find(|k| k.index == idx));
                                     let is_selected = idx == self.selected_key;
 
                                     let (rect, resp) =
                                         ui.allocate_exact_size(key_size, Sense::click_and_drag());
 
                                     let is_hovered = resp.hovered();
-                                    let is_drag_target = self.drag_source_key.is_some()
-                                        && self.drag_source_key != Some(idx)
-                                        && is_hovered;
+                                    let is_drag_origin_here = self.drag_state.as_ref().is_some_and(
+                                        |d| d.origin == current_target && d.origin_index == idx,
+                                    );
+                                    let is_drag_target = self.drag_state.is_some()
+                                        && !is_drag_origin_here
+                                        && pointer_pos.is_some_and(|pt| rect.contains(pt));
 
                                     let radius = CornerRadius::same(12);
                                     let painter = ui.painter();
@@ -2275,12 +3369,18 @@ impl FastDeckApp {
                                         let _ = self.tx.send(EngineCmd::SimulateKey(idx));
                                     }
                                     if resp.drag_started() {
-                                        self.drag_source_key = Some(idx);
-                                    }
-                                    if is_drag_target && ui.input(|i| i.pointer.any_released()) {
-                                        if let Some(src) = self.drag_source_key {
-                                            drop_pair = Some((src, idx));
+                                        if let Some(kc) = kc_opt {
+                                            self.drag_state = Some(DragState {
+                                                origin: current_target.clone(),
+                                                origin_index: idx,
+                                                label: key_drag_label(idx, Some(kc)),
+                                                hover_target: None,
+                                                hover_since: None,
+                                            });
                                         }
+                                    }
+                                    if is_drag_target && pointer_released {
+                                        drop_slot = Some(idx);
                                     }
                                 }
                                 ui.end_row();
@@ -2289,15 +3389,26 @@ impl FastDeckApp {
                 });
         });
 
-        if ui.input(|i| i.pointer.any_released()) {
-            if let Some((a, b)) = drop_pair {
-                self.swap_keys(snap, a, b);
+        if let Some(dst_idx) = drop_slot {
+            if let Some(drag) = self.drag_state.take() {
+                self.drop_key_on_slot(
+                    snap,
+                    drag.origin,
+                    drag.origin_index,
+                    dst_idx,
+                    &drag.label,
+                );
             }
-            self.drag_source_key = None;
         }
     }
 
     fn ui_presets_bar(&mut self, ui: &mut egui::Ui, snap: &SharedState) {
+        let active_preset = snap
+            .active_dynamic_id
+            .as_deref()
+            .and_then(|id| snap.config.dynamic_page_ref(id))
+            .and_then(|d| d.preset.as_deref());
+
         ui.label(
             RichText::new("Quick assign")
                 .strong()
@@ -2307,18 +3418,50 @@ impl FastDeckApp {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(7.0, 7.0);
-            for (icon, lbl, id) in [
+            let mut chips: Vec<(Icon, &str, &str)> = Vec::new();
+            if active_preset == Some("discord") {
+                chips.extend_from_slice(&[
+                    (Icon::Mute, "Mute", "discord_mute"),
+                    (Icon::Headphones, "Deafen", "discord_deafen"),
+                    (Icon::Desktop, "Share", "discord_share"),
+                    (Icon::Close, "Leave", "discord_leave"),
+                    (Icon::Waveform, "Soundboard", "discord_soundboard"),
+                    (Icon::Bolt, "Voice", "discord_status"),
+                ]);
+            } else if active_preset == Some("league") {
+                chips.extend_from_slice(&[
+                    (Icon::Timer, "Objectives", "lol_objectives"),
+                    (Icon::Bolt, "Dragon", "lol_dragon"),
+                    (Icon::Bolt, "Baron", "lol_baron"),
+                    (Icon::Home, "Nexus", "lol_nexus"),
+                    (Icon::Settings, "Inhibs", "lol_inhibitors"),
+                    (Icon::Waveform, "CS", "lol_cs"),
+                    (Icon::Sun, "Gold", "lol_gold"),
+                    (Icon::Cpu, "KDA", "lol_kda"),
+                    (Icon::Bolt, "Ally Team", "lol_ally_team"),
+                    (Icon::Bolt, "Enemy Team", "lol_enemy_team"),
+                ]);
+            }
+            chips.extend_from_slice(&[
                 (Icon::Clock, "Clock", "clock"),
                 (Icon::Cpu, "CPU", "cpu"),
+                (Icon::Cpu, "GPU", "gpu"),
                 (Icon::Ram, "RAM", "ram"),
+                (Icon::Web, "Ping", "ping"),
+                (Icon::Web, "Download", "download"),
+                (Icon::Web, "Upload", "upload"),
                 (Icon::Timer, "Timer", "timer"),
+                (Icon::Waveform, "Codex", "codex"),
+                (Icon::Waveform, "Claude", "claude"),
+                (Icon::Waveform, "Antigravity", "antigravity"),
                 (Icon::Screenshot, "Screenshot", "screenshot"),
                 (Icon::Mute, "Mute", "mute"),
                 (Icon::VolumeDown, "Vol -", "vol_down"),
                 (Icon::VolumeUp, "Vol +", "vol_up"),
                 (Icon::PlayPause, "Play/Pause", "play_pause"),
                 (Icon::Moon, "Sleep", "sleep"),
-            ] {
+            ]);
+            for (icon, lbl, id) in chips {
                 if quick_chip(ui, icon, lbl).clicked() {
                     self.apply_preset(snap, id);
                 }
@@ -2689,16 +3832,14 @@ impl FastDeckApp {
 
                 ui.add_space(8.0);
 
-                // Row 6: Live widget dropdown
+                // Row 6: Live widget dropdown (categorized)
                 ui.horizontal(|ui| {
                     form_label(ui, label_w, 32.0, "Live widget");
-                    let w_lbl = match self.draft.widget {
-                        None => "None",
-                        Some(WidgetKind::Clock) => "Clock",
-                        Some(WidgetKind::Cpu) => "CPU Sparkline",
-                        Some(WidgetKind::Ram) => "RAM Sparkline",
-                        Some(WidgetKind::Timer) => "Stopwatch Timer",
-                    };
+                    let w_lbl = self
+                        .draft
+                        .widget
+                        .map(WidgetKind::display_label)
+                        .unwrap_or("None");
                     let wid = ui.make_persistent_id("widget_dropdown_popup");
                     let w_resp = styled_select_trigger(ui, Some(Icon::Waveform), w_lbl, ctrl_w);
                     if w_resp.clicked() {
@@ -2710,25 +3851,511 @@ impl FastDeckApp {
                         &w_resp,
                         egui::PopupCloseBehavior::CloseOnClickOutside,
                         |ui| {
-                            ui.set_min_width(ctrl_w.max(170.0));
-                            for (val, icon, lbl) in [
-                                (None, Icon::Waveform, "None"),
-                                (Some(WidgetKind::Clock), Icon::Clock, "Clock"),
-                                (Some(WidgetKind::Cpu), Icon::Cpu, "CPU Sparkline"),
-                                (Some(WidgetKind::Ram), Icon::Ram, "RAM Sparkline"),
-                                (Some(WidgetKind::Timer), Icon::Timer, "Stopwatch Timer"),
-                            ] {
-                                if sidebar_nav_item(ui, icon, lbl, self.draft.widget == val)
+                            ui.set_min_width(ctrl_w.max(210.0));
+                            ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                                if sidebar_nav_item(ui, Icon::Waveform, "None", self.draft.widget.is_none())
                                     .clicked()
                                 {
-                                    self.draft.widget = val;
+                                    self.draft.widget = None;
                                     ui.memory_mut(|m| m.close_popup());
                                 }
-                            }
+                                let categories: &[(&str, &[(WidgetKind, Icon)])] = &[
+                                    (
+                                        "Discord",
+                                        &[
+                                            (WidgetKind::DiscordMute, Icon::Mute),
+                                            (WidgetKind::DiscordDeafen, Icon::Headphones),
+                                            (WidgetKind::DiscordScreenShare, Icon::Desktop),
+                                            (WidgetKind::DiscordLeaveCall, Icon::Close),
+                                            (WidgetKind::DiscordSoundboard, Icon::Waveform),
+                                            (WidgetKind::DiscordStatus, Icon::Bolt),
+                                        ],
+                                    ),
+                                    (
+                                        "League of Legends",
+                                        &[
+                                            (WidgetKind::LolObjectives, Icon::Timer),
+                                            (WidgetKind::LolDragon, Icon::Bolt),
+                                            (WidgetKind::LolBaron, Icon::Bolt),
+                                            (WidgetKind::LolNexus, Icon::Home),
+                                            (WidgetKind::LolInhibitors, Icon::Settings),
+                                            (WidgetKind::LolCs, Icon::Waveform),
+                                            (WidgetKind::LolGold, Icon::Sun),
+                                            (WidgetKind::LolKda, Icon::Cpu),
+                                            (WidgetKind::LolAllyTeam, Icon::Bolt),
+                                            (WidgetKind::LolEnemyTeam, Icon::Bolt),
+                                            (WidgetKind::LolEnemy0, Icon::Bolt),
+                                            (WidgetKind::LolEnemy1, Icon::Bolt),
+                                            (WidgetKind::LolEnemy2, Icon::Bolt),
+                                            (WidgetKind::LolEnemy3, Icon::Bolt),
+                                            (WidgetKind::LolEnemy4, Icon::Bolt),
+                                            (WidgetKind::LolAlly0, Icon::Bolt),
+                                            (WidgetKind::LolAlly1, Icon::Bolt),
+                                            (WidgetKind::LolAlly2, Icon::Bolt),
+                                            (WidgetKind::LolAlly3, Icon::Bolt),
+                                            (WidgetKind::LolAlly4, Icon::Bolt),
+                                        ],
+                                    ),
+                                    (
+                                        "System Monitoring",
+                                        &[
+                                            (WidgetKind::Cpu, Icon::Cpu),
+                                            (WidgetKind::Gpu, Icon::Cpu),
+                                            (WidgetKind::Ram, Icon::Ram),
+                                        ],
+                                    ),
+                                    (
+                                        "Network Monitoring",
+                                        &[
+                                            (WidgetKind::Ping, Icon::Web),
+                                            (WidgetKind::Download, Icon::Web),
+                                            (WidgetKind::Upload, Icon::Web),
+                                        ],
+                                    ),
+                                    (
+                                        "AI Usage",
+                                        &[
+                                            (WidgetKind::Codex, Icon::Waveform),
+                                            (WidgetKind::Claude, Icon::Waveform),
+                                            (WidgetKind::Antigravity, Icon::Waveform),
+                                        ],
+                                    ),
+                                    (
+                                        "Utilities",
+                                        &[
+                                            (WidgetKind::Clock, Icon::Clock),
+                                            (WidgetKind::Timer, Icon::Timer),
+                                        ],
+                                    ),
+                                ];
+                                for (cat_name, items) in categories {
+                                    ui.add_space(5.0);
+                                    ui.label(
+                                        RichText::new(*cat_name)
+                                            .size(11.0)
+                                            .strong()
+                                            .color(Theme::TEXT_MUTED),
+                                    );
+                                    for &(val, icon) in *items {
+                                        if sidebar_nav_item(
+                                            ui,
+                                            icon,
+                                            val.display_label(),
+                                            self.draft.widget == Some(val),
+                                        )
+                                        .clicked()
+                                        {
+                                            self.draft.widget = Some(val);
+                                            ui.memory_mut(|m| m.close_popup());
+                                        }
+                                    }
+                                }
+                            });
                         },
                     );
                 });
 
+                if let Some(metric) = self.draft.widget.and_then(WidgetKind::sys_metric) {
+                    if metric == crate::render::liquid::SysMetric::Gpu {
+                        crate::sysmon::mark_gpu_needed();
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            form_label(ui, label_w, 32.0, "GPU");
+                            let selected_label = if self.draft.gpu.is_empty() {
+                                snap.gpus
+                                    .first()
+                                    .map(|g| format!("Auto ({})", g.name))
+                                    .unwrap_or_else(|| "Auto (No GPU detected)".into())
+                            } else {
+                                snap.gpus
+                                    .iter()
+                                    .find(|g| g.id.eq_ignore_ascii_case(&self.draft.gpu))
+                                    .map(|g| g.name.clone())
+                                    .unwrap_or_else(|| format!("Unavailable ({})", self.draft.gpu))
+                            };
+                            let gid = ui.make_persistent_id("gpu_select_popup");
+                            let g_resp =
+                                styled_select_trigger(ui, Some(Icon::Cpu), &selected_label, ctrl_w);
+                            if g_resp.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(gid));
+                            }
+                            egui::popup_below_widget(
+                                ui,
+                                gid,
+                                &g_resp,
+                                egui::PopupCloseBehavior::CloseOnClickOutside,
+                                |ui| {
+                                    ui.set_min_width(ctrl_w.max(220.0));
+                                    let auto_lbl = snap
+                                        .gpus
+                                        .first()
+                                        .map(|g| format!("Auto ({})", g.name))
+                                        .unwrap_or_else(|| "Auto".into());
+                                    if sidebar_nav_item(
+                                        ui,
+                                        Icon::Cpu,
+                                        &auto_lbl,
+                                        self.draft.gpu.is_empty(),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.draft.gpu.clear();
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                    for gpu in &snap.gpus {
+                                        let active = self.draft.gpu.eq_ignore_ascii_case(&gpu.id);
+                                        if sidebar_nav_item(ui, Icon::Cpu, &gpu.name, active)
+                                            .clicked()
+                                        {
+                                            self.draft.gpu = gpu.id.clone();
+                                            ui.memory_mut(|m| m.close_popup());
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        form_label(ui, label_w, 32.0, "Icon size");
+                        let mut pct = (self.draft.usage.icon_scale * 100.0).round();
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut pct, 50.0..=160.0)
+                                    .step_by(5.0)
+                                    .suffix("%"),
+                            )
+                            .changed()
+                        {
+                            self.draft.usage.icon_scale = (pct / 100.0).clamp(0.5, 1.6);
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        form_label(ui, label_w, 32.0, "Frame rate");
+                        ui.add(egui::Slider::new(&mut self.draft.usage.fps, 1..=20).suffix(" FPS"));
+                    });
+                    ui.collapsing("Development preview", |ui| {
+                        let (widget, pct, texture) = self.sys_preview.get_or_insert_with(|| {
+                            (
+                                crate::render::liquid::SystemGraphWidget::new(metric),
+                                58.0,
+                                ui.ctx().load_texture(
+                                    "sys-preview",
+                                    ColorImage::from_rgb([1, 1], &[14, 16, 22]),
+                                    TextureOptions::LINEAR,
+                                ),
+                            )
+                        });
+                        if widget.metric != metric {
+                            *widget = crate::render::liquid::SystemGraphWidget::new(metric);
+                        }
+                        ui.add(egui::Slider::new(pct, 0.0..=100.0).suffix("%"));
+                        let rgb = widget.render_preview(
+                            180,
+                            180,
+                            Some(*pct),
+                            self.draft.usage.icon_scale,
+                        );
+                        texture.set(
+                            ColorImage::from_rgb([180, 180], rgb.as_raw()),
+                            TextureOptions::LINEAR,
+                        );
+                        ui.image((texture.id(), egui::vec2(180.0, 180.0)));
+                        ui.ctx().request_repaint_after(Duration::from_millis(
+                            1000 / self.draft.usage.fps.clamp(1, 20) as u64,
+                        ));
+                    });
+                }
+
+                if let Some(net_metric) = self.draft.widget.and_then(WidgetKind::net_metric) {
+                    use crate::render::liquid::NetMetric;
+                    match net_metric {
+                        NetMetric::Ping => {
+                            crate::netmon::mark_ping_needed(&self.draft.net.normalized_host());
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                form_label(ui, label_w, 30.0, "Host");
+                                ui.add_sized(
+                                    vec2(ctrl_w, 30.0),
+                                    egui::TextEdit::singleline(&mut self.draft.net.host)
+                                        .hint_text("1.1.1.1")
+                                        .margin(Margin::symmetric(8, 6)),
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                form_label(ui, label_w, 32.0, "Max scale");
+                                ui.add(
+                                    egui::Slider::new(&mut self.draft.net.ping_max_ms, 20..=500)
+                                        .suffix(" ms"),
+                                );
+                            });
+                        }
+                        NetMetric::Download | NetMetric::Upload => {
+                            crate::netmon::mark_throughput_needed();
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                form_label(ui, label_w, 32.0, "Adapter");
+                                let cur_id = self.draft.net.adapter.as_deref().unwrap_or("");
+                                let selected_label = if cur_id.is_empty() {
+                                    snap.net_adapters
+                                        .iter()
+                                        .find(|a| a.up)
+                                        .map(|a| format!("Auto ({})", a.name))
+                                        .unwrap_or_else(|| "Auto (Offline)".into())
+                                } else {
+                                    snap.net_adapters
+                                        .iter()
+                                        .find(|a| a.id.eq_ignore_ascii_case(cur_id))
+                                        .map(|a| {
+                                            if a.up {
+                                                a.name.clone()
+                                            } else {
+                                                format!("{} (Offline)", a.name)
+                                            }
+                                        })
+                                        .unwrap_or_else(|| format!("Unavailable ({cur_id})"))
+                                };
+                                let nid = ui.make_persistent_id("net_adapter_select_popup");
+                                let n_resp =
+                                    styled_select_trigger(ui, Some(Icon::Web), &selected_label, ctrl_w);
+                                if n_resp.clicked() {
+                                    ui.memory_mut(|m| m.toggle_popup(nid));
+                                }
+                                egui::popup_below_widget(
+                                    ui,
+                                    nid,
+                                    &n_resp,
+                                    egui::PopupCloseBehavior::CloseOnClickOutside,
+                                    |ui| {
+                                        ui.set_min_width(ctrl_w.max(220.0));
+                                        let auto_lbl = snap
+                                            .net_adapters
+                                            .iter()
+                                            .find(|a| a.up)
+                                            .map(|a| format!("Auto ({})", a.name))
+                                            .unwrap_or_else(|| "Auto".into());
+                                        if sidebar_nav_item(
+                                            ui,
+                                            Icon::Web,
+                                            &auto_lbl,
+                                            self.draft.net.adapter.is_none(),
+                                        )
+                                        .clicked()
+                                        {
+                                            self.draft.net.adapter = None;
+                                            ui.memory_mut(|m| m.close_popup());
+                                        }
+                                        for adapter in &snap.net_adapters {
+                                            let active = self
+                                                .draft
+                                                .net
+                                                .adapter
+                                                .as_deref()
+                                                .is_some_and(|id| id.eq_ignore_ascii_case(&adapter.id));
+                                            let lbl = if adapter.up {
+                                                adapter.name.clone()
+                                            } else {
+                                                format!("{} (Down)", adapter.name)
+                                            };
+                                            if sidebar_nav_item(ui, Icon::Web, &lbl, active)
+                                                .clicked()
+                                            {
+                                                self.draft.net.adapter = Some(adapter.id.clone());
+                                                ui.memory_mut(|m| m.close_popup());
+                                            }
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                form_label(ui, label_w, 32.0, "Max Mbps");
+                                let mut max_v = self.draft.net.max_mbps;
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut max_v, 0.0..=2500.0)
+                                            .step_by(10.0)
+                                            .custom_formatter(|v, _| {
+                                                if v < 0.5 {
+                                                    "Adaptive".into()
+                                                } else {
+                                                    format!("{v:.0} Mbps")
+                                                }
+                                            }),
+                                    )
+                                    .changed()
+                                {
+                                    self.draft.net.max_mbps = if max_v < 0.5 { 0.0 } else { max_v };
+                                }
+                            });
+                            if net_metric == NetMetric::Download {
+                                let cal = self.speed_cal.lock().unwrap().clone();
+                                ui.horizontal(|ui| {
+                                    form_label(ui, label_w, 26.0, "Calibrate");
+                                    match cal {
+                                        crate::netmon::CalibrationState::Running => {
+                                            ui.small("Measuring peak speed...");
+                                        }
+                                        crate::netmon::CalibrationState::Done(mbps) => {
+                                            if ui.small_button(format!("Use {mbps:.0} Mbps")).clicked()
+                                            {
+                                                self.draft.net.max_mbps = mbps;
+                                                *self.speed_cal.lock().unwrap() =
+                                                    crate::netmon::CalibrationState::Idle;
+                                            }
+                                            if ui.small_button("Retest").clicked() {
+                                                crate::netmon::spawn_speed_calibration(Arc::clone(
+                                                    &self.speed_cal,
+                                                ));
+                                            }
+                                        }
+                                        crate::netmon::CalibrationState::Error(ref err) => {
+                                            if ui.small_button("Run Speed Test").clicked() {
+                                                crate::netmon::spawn_speed_calibration(Arc::clone(
+                                                    &self.speed_cal,
+                                                ));
+                                            }
+                                            ui.small(err);
+                                        }
+                                        crate::netmon::CalibrationState::Idle => {
+                                            if ui.small_button("Run Speed Test").clicked() {
+                                                crate::netmon::spawn_speed_calibration(Arc::clone(
+                                                    &self.speed_cal,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        form_label(ui, label_w, 32.0, "Icon size");
+                        let mut pct = (self.draft.usage.icon_scale * 100.0).round();
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut pct, 50.0..=160.0)
+                                    .step_by(5.0)
+                                    .suffix("%"),
+                            )
+                            .changed()
+                        {
+                            self.draft.usage.icon_scale = (pct / 100.0).clamp(0.5, 1.6);
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        form_label(ui, label_w, 32.0, "Frame rate");
+                        ui.add(egui::Slider::new(&mut self.draft.usage.fps, 1..=20).suffix(" FPS"));
+                    });
+                    ui.collapsing("Development preview", |ui| {
+                        let (default_val, max_val, suffix, ceil) = match net_metric {
+                            NetMetric::Ping => (
+                                28.0_f32,
+                                (self.draft.net.ping_max_ms.max(150) as f32 * 1.2),
+                                " ms",
+                                self.draft.net.ping_max_ms.max(20) as f32,
+                            ),
+                            NetMetric::Download => (
+                                245.0_f32,
+                                1500.0_f32,
+                                " Mbps",
+                                self.draft.net.max_mbps,
+                            ),
+                            NetMetric::Upload => (
+                                42.0_f32,
+                                500.0_f32,
+                                " Mbps",
+                                self.draft.net.max_mbps,
+                            ),
+                        };
+                        let (widget, val, texture) = self.net_preview.get_or_insert_with(|| {
+                            (
+                                crate::render::liquid::NetworkGraphWidget::new(net_metric),
+                                default_val,
+                                ui.ctx().load_texture(
+                                    "net-preview",
+                                    ColorImage::from_rgb([1, 1], &[14, 16, 22]),
+                                    TextureOptions::LINEAR,
+                                ),
+                            )
+                        });
+                        if widget.metric != net_metric {
+                            *widget = crate::render::liquid::NetworkGraphWidget::new(net_metric);
+                            *val = default_val;
+                        }
+                        ui.add(egui::Slider::new(val, 0.0..=max_val).suffix(suffix));
+                        let rgb = widget.render_preview(
+                            180,
+                            180,
+                            Some(*val),
+                            ceil,
+                            self.draft.usage.icon_scale,
+                        );
+                        texture.set(
+                            ColorImage::from_rgb([180, 180], rgb.as_raw()),
+                            TextureOptions::LINEAR,
+                        );
+                        ui.image((texture.id(), egui::vec2(180.0, 180.0)));
+                        ui.ctx().request_repaint_after(Duration::from_millis(
+                            1000 / self.draft.usage.fps.clamp(1, 20) as u64,
+                        ));
+                    });
+                }
+
+                if let Some(provider) = self.draft.widget.and_then(WidgetKind::provider) {
+                    ui.horizontal(|ui| {
+                        form_label(ui, label_w, 32.0, "Window");
+                        ui.selectable_value(&mut self.draft.usage.weekly, false, "5 hours");
+                        ui.selectable_value(&mut self.draft.usage.weekly, true, "Weekly");
+                    });
+                    ui.horizontal(|ui| {
+                        form_label(ui, label_w, 32.0, "Icon size");
+                        let mut pct = (self.draft.usage.icon_scale * 100.0).round();
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut pct, 50.0..=160.0)
+                                    .step_by(5.0)
+                                    .suffix("%"),
+                            )
+                            .changed()
+                        {
+                            self.draft.usage.icon_scale = (pct / 100.0).clamp(0.5, 1.6);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        form_label(ui, label_w, 32.0, "Frame rate");
+                        ui.add(egui::Slider::new(&mut self.draft.usage.fps, 1..=20).suffix(" FPS"));
+                    });
+                    if provider == crate::usage::Provider::Claude {
+                        ui.small("Uses your signed-in Claude Code account automatically (optional statusLine for instant TUI updates).");
+                        if ui.button("Copy Claude settings snippet").clicked() {
+                            if let Ok(exe) = std::env::current_exe() {
+                                let path = exe.to_string_lossy().replace('\\', "/");
+                                let command = format!("\"{path}\" claude-statusline");
+                                let settings = serde_json::json!({"statusLine":{"type":"command","command":command}});
+                                ui.ctx().copy_text(settings.to_string());
+                            }
+                        }
+                    }
+                    ui.collapsing("Development preview", |ui| {
+                        let (widget, pct, texture) = self.preview.get_or_insert_with(|| (
+                            crate::render::liquid::LiquidUsageWidget::new(provider, false), 58.0,
+                            ui.ctx().load_texture("liquid-preview", ColorImage::from_rgb([1, 1], &[14, 16, 22]), TextureOptions::LINEAR)
+                        ));
+                        if widget.provider != provider {
+                            *widget = crate::render::liquid::LiquidUsageWidget::new(provider, false);
+                        }
+                        ui.add(egui::Slider::new(pct, 0.0..=100.0).suffix("%"));
+                        let rgb = widget.render(180, 180, Some(*pct), self.draft.usage.icon_scale);
+                        texture.set(ColorImage::from_rgb([180,180], rgb.as_raw()), TextureOptions::LINEAR);
+                        ui.image((texture.id(), egui::vec2(180.0,180.0)));
+                        ui.ctx().request_repaint_after(Duration::from_millis(1000 / self.draft.usage.fps.clamp(1,20) as u64));
+                    });
+                }
                 ui.add_space(8.0);
             });
     }
@@ -3680,6 +5307,14 @@ fn resolve_key_icon(kc: &KeyConfig) -> Option<Icon> {
 
 const BUILTIN_ICONS: &[(&str, &str)] = &[
     ("", "Auto"),
+    ("discord_mic", "Discord Mic"),
+    ("discord_muted", "Discord Muted"),
+    ("discord_deafen", "Discord Deafen"),
+    ("discord_share", "Discord Share"),
+    ("discord_leave", "Discord Leave"),
+    ("discord_soundboard", "Discord Soundboard"),
+    ("discord_settings", "Discord Settings"),
+    ("discord_home", "Discord Home"),
     ("folder", "Folder"),
     ("screenshot", "Screenshot"),
     ("desktop", "Desktop"),
@@ -3712,14 +5347,47 @@ fn builtin_icon_label(id: &str) -> &'static str {
         .unwrap_or("Auto")
 }
 
-fn active_page_ref(snap: &SharedState) -> Option<&PageConfig> {
-    if let Some(fid) = snap.folder_stack.last() {
+fn active_page_target(snap: &SharedState) -> PageTarget {
+    if let Some(ref did) = snap.active_dynamic_id {
+        PageTarget::Dynamic(did.clone())
+    } else if let Some(fid) = snap.folder_stack.last() {
+        PageTarget::Folder(fid.clone())
+    } else {
+        PageTarget::Page(snap.current_page_index)
+    }
+}
+
+fn key_drag_label(idx: usize, kc: Option<&KeyConfig>) -> String {
+    if let Some(k) = kc {
+        if let Some(ref t) = k.title {
+            let line = t.lines().next().unwrap_or("").trim();
+            if !line.is_empty() {
+                return line.to_string();
+            }
+        }
+        if let Some(w) = k.widget {
+            return w.display_label().to_string();
+        }
+    }
+    format!("Key {idx}")
+}
+
+fn active_keys_ref(snap: &SharedState) -> Option<&[KeyConfig]> {
+    if let Some(ref did) = snap.active_dynamic_id {
+        snap.config
+            .dynamic_page_ref(did)
+            .map(|d| d.keys.as_slice())
+    } else if let Some(fid) = snap.folder_stack.last() {
         snap.config
             .folders
             .iter()
             .find(|f| f.id.eq_ignore_ascii_case(fid))
+            .map(|f| f.keys.as_slice())
     } else {
-        snap.config.pages.get(snap.current_page_index)
+        snap.config
+            .pages
+            .get(snap.current_page_index)
+            .map(|p| p.keys.as_slice())
     }
 }
 

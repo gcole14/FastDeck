@@ -157,6 +157,16 @@ fn handle_client(
             }
             respond(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
         }
+        ("POST", "/api/dynamic") => {
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                if let Some(did) = v.get("id").and_then(|x| x.as_str()) {
+                    let _ = tx.send(EngineCmd::SelectDynamic(did.to_string()));
+                } else if v.get("back").and_then(|x| x.as_bool()).unwrap_or(false) {
+                    let _ = tx.send(EngineCmd::ReturnFromDynamic);
+                }
+            }
+            respond(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
+        }
         ("POST", "/api/refresh") => {
             let _ = tx.send(EngineCmd::ForceRefresh);
             respond(&mut stream, "200 OK", "application/json", br#"{"ok":true}"#);
@@ -194,17 +204,24 @@ fn render_preview_png(
 ) -> Vec<u8> {
     let (kc_opt, w, h) = {
         let guard = shared.lock().unwrap();
-        let page = if let Some(fid) = guard.folder_stack.last() {
+        let keys = if let Some(ref did) = guard.active_dynamic_id {
+            guard.config.dynamic_page_ref(did).map(|d| d.keys.as_slice())
+        } else if let Some(fid) = guard.folder_stack.last() {
             guard
                 .config
                 .folders
                 .iter()
                 .find(|f| f.id.eq_ignore_ascii_case(fid))
+                .map(|f| f.keys.as_slice())
         } else {
-            guard.config.pages.get(guard.current_page_index)
+            guard
+                .config
+                .pages
+                .get(guard.current_page_index)
+                .map(|p| p.keys.as_slice())
         };
-        let kc = page
-            .and_then(|p| p.keys.iter().find(|k| k.index == key_index))
+        let kc = keys
+            .and_then(|ks| ks.iter().find(|k| k.index == key_index))
             .cloned();
         (kc, guard.device.key_width.max(72), guard.device.key_height.max(72))
     };
@@ -222,18 +239,34 @@ fn render_preview_png(
                     let img = renderer.render_clock_rgb(&t, &sub, bg, [122, 228, 196], w, h);
                     encode_png(img)
                 }
-                Some(WidgetKind::Cpu) => {
-                    let img = renderer.render_meter_rgb("CPU", "LIVE", 35.0, &[], bg, [122, 228, 196], w, h);
-                    encode_png(img)
+                Some(WidgetKind::Cpu | WidgetKind::Gpu | WidgetKind::Ram) => {
+                    let metric = kc.widget.unwrap().sys_metric().unwrap();
+                    encode_png(renderer.sys_graph(
+                        metric,
+                        kc.gpu.as_deref(),
+                        kc.usage.icon_scale,
+                        w,
+                        h,
+                    ))
                 }
-                Some(WidgetKind::Ram) => {
-                    let img = renderer.render_meter_rgb("RAM", "LIVE", 55.0, &[], bg, [122, 228, 196], w, h);
-                    encode_png(img)
+                Some(WidgetKind::Ping | WidgetKind::Download | WidgetKind::Upload) => {
+                    let metric = kc.widget.unwrap().net_metric().unwrap();
+                    encode_png(renderer.net_graph(metric, &kc.net, kc.usage.icon_scale, w, h))
                 }
                 Some(WidgetKind::Timer) => {
                     let img = renderer.render_clock_rgb("00:00", "TIMER", bg, [240, 185, 80], w, h);
                     encode_png(img)
                 }
+                Some(kind) if kind.is_discord() || kind.is_lol() => {
+                    encode_png(crate::dynamic_render::render_dynamic_widget(
+                        kind,
+                        kc.title.as_deref(),
+                        bg,
+                        w,
+                        h,
+                    ))
+                }
+                Some(kind) => encode_png(renderer.liquid(kind.provider().unwrap(), kc.usage, w, h)),
                 None => renderer.render_tile_png(&kc.to_tile_spec(false), w, h),
             }
         }

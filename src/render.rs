@@ -1,3 +1,5 @@
+#[path = "liquid.rs"]
+pub mod liquid;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -73,6 +75,9 @@ pub fn parse_hex_color(s: &str, default: [u8; 3]) -> [u8; 3] {
 }
 
 pub struct Renderer {
+    liquids: HashMap<(usize, bool), liquid::LiquidUsageWidget>,
+    sys_graphs: HashMap<(liquid::SysMetric, String), liquid::SystemGraphWidget>,
+    net_graphs: HashMap<(liquid::NetMetric, String), liquid::NetworkGraphWidget>,
     font: Option<FontVec>,
     source_cache: HashMap<PathBuf, RgbaImage>,
     app_icon_cache: HashMap<String, Option<RgbaImage>>,
@@ -84,6 +89,9 @@ impl Renderer {
     pub fn new() -> Self {
         let font = load_system_font();
         Self {
+            liquids: HashMap::new(),
+            sys_graphs: HashMap::new(),
+            net_graphs: HashMap::new(),
             font,
             source_cache: HashMap::new(),
             app_icon_cache: HashMap::new(),
@@ -151,10 +159,33 @@ impl Renderer {
             }
         }
 
-        // 3. Fallback to built-in procedural vector icon
+        // 3. Fallback to bundled Discord PNG icon or built-in procedural vector icon
         if !drew_visual {
             if let Some(ref icon_name) = tile.icon {
-                draw_builtin_icon(&mut canvas, icon_name, tile.title.is_some());
+                if let Some(bundled) = crate::dynamic_render::bundled_discord_icon(icon_name) {
+                    let has_title = tile
+                        .title
+                        .as_deref()
+                        .map(|t| !t.trim().is_empty())
+                        .unwrap_or(false);
+                    let target_side = if has_title {
+                        ((w.min(h) as f32) * 0.68).round().max(24.0) as u32
+                    } else {
+                        ((w.min(h) as f32) * 0.78).round().max(28.0) as u32
+                    };
+                    let resized = DynamicImage::ImageRgba8(bundled.clone())
+                        .resize(target_side, target_side, FilterType::Lanczos3)
+                        .to_rgba8();
+                    let ox = w.saturating_sub(resized.width()) / 2;
+                    let oy = if has_title {
+                        ((h * 41) / 100).saturating_sub(resized.height() / 2)
+                    } else {
+                        h.saturating_sub(resized.height()) / 2
+                    };
+                    alpha_blit_at(&mut canvas, &resized, ox, oy);
+                } else {
+                    draw_builtin_icon(&mut canvas, icon_name, tile.title.is_some());
+                }
             }
         }
 
@@ -247,6 +278,7 @@ impl Renderer {
         canvas
     }
 
+    #[allow(dead_code)]
     pub fn render_meter_encoded(
         &mut self,
         label: &str,
@@ -261,6 +293,7 @@ impl Renderer {
         encode_for_device(img, spec)
     }
 
+    #[allow(dead_code)]
     pub fn render_meter_rgb(
         &self,
         label: &str,
@@ -450,7 +483,7 @@ impl Renderer {
     }
 }
 
-fn load_system_font() -> Option<FontVec> {
+pub(crate) fn load_system_font() -> Option<FontVec> {
     let candidates = [
         r"C:\Windows\Fonts\segoeuib.ttf",
         r"C:\Windows\Fonts\segoeui.ttf",
@@ -467,7 +500,7 @@ fn load_system_font() -> Option<FontVec> {
     None
 }
 
-fn measure_line_width<F: Font>(scaled: &ab_glyph::PxScaleFont<&F>, line: &str) -> f32 {
+pub(crate) fn measure_line_width<F: Font>(scaled: &ab_glyph::PxScaleFont<&F>, line: &str) -> f32 {
     let mut width = 0.0f32;
     let mut prev = None;
     for ch in line.chars() {
@@ -481,7 +514,7 @@ fn measure_line_width<F: Font>(scaled: &ab_glyph::PxScaleFont<&F>, line: &str) -
     width
 }
 
-fn rasterize_line(
+pub(crate) fn rasterize_line(
     canvas: &mut RgbImage,
     font: &FontVec,
     scale: PxScale,
@@ -490,11 +523,25 @@ fn rasterize_line(
     baseline_y: f32,
     color: [u8; 3],
 ) {
+    rasterize_line_alpha(canvas, font, scale, line, start_x, baseline_y, color, 1.0);
+}
+
+fn rasterize_line_alpha(
+    canvas: &mut RgbImage,
+    font: &FontVec,
+    scale: PxScale,
+    line: &str,
+    start_x: f32,
+    baseline_y: f32,
+    color: [u8; 3],
+    opacity: f32,
+) {
     let scaled = font.as_scaled(scale);
     let mut pen_x = start_x;
     let mut prev = None;
     let w = canvas.width() as i32;
     let h = canvas.height() as i32;
+    let opacity = opacity.clamp(0.0, 1.0);
 
     for ch in line.chars() {
         let gid = scaled.glyph_id(ch);
@@ -505,14 +552,14 @@ fn rasterize_line(
         if let Some(outlined) = font.outline_glyph(glyph) {
             let bounds = outlined.px_bounds();
             outlined.draw(|gx, gy, cov| {
-                if cov <= 0.01 {
+                let a = (cov * opacity).clamp(0.0, 1.0);
+                if a <= 0.01 {
                     return;
                 }
                 let px = bounds.min.x as i32 + gx as i32;
                 let py = bounds.min.y as i32 + gy as i32;
                 if px >= 0 && px < w && py >= 0 && py < h {
                     let dst = canvas.get_pixel_mut(px as u32, py as u32);
-                    let a = cov.clamp(0.0, 1.0);
                     let inv = 1.0 - a;
                     dst.0[0] = (color[0] as f32 * a + dst.0[0] as f32 * inv) as u8;
                     dst.0[1] = (color[1] as f32 * a + dst.0[1] as f32 * inv) as u8;
@@ -531,7 +578,7 @@ fn alpha_blit_centered(dst: &mut RgbImage, src: &RgbaImage) {
     alpha_blit_at(dst, src, ox, oy);
 }
 
-fn alpha_blit_at(dst: &mut RgbImage, src: &RgbaImage, ox: u32, oy: u32) {
+pub(crate) fn alpha_blit_at(dst: &mut RgbImage, src: &RgbaImage, ox: u32, oy: u32) {
     for sy in 0..src.height() {
         let dy = oy + sy;
         if dy >= dst.height() {
@@ -580,7 +627,7 @@ pub fn encode_for_device(img: RgbImage, spec: DeviceSpec) -> Vec<u8> {
     out
 }
 
-fn draw_rounded_border(canvas: &mut RgbImage, color: [u8; 3]) {
+pub(crate) fn draw_rounded_border(canvas: &mut RgbImage, color: [u8; 3]) {
     let w = canvas.width();
     let h = canvas.height();
     for x in 3..(w - 3) {
@@ -593,7 +640,7 @@ fn draw_rounded_border(canvas: &mut RgbImage, color: [u8; 3]) {
     }
 }
 
-fn fill_rect(canvas: &mut RgbImage, x0: i32, y0: i32, x1: i32, y1: i32, c: [u8; 3]) {
+pub(crate) fn fill_rect(canvas: &mut RgbImage, x0: i32, y0: i32, x1: i32, y1: i32, c: [u8; 3]) {
     let w = canvas.width() as i32;
     let h = canvas.height() as i32;
     for y in y0.max(0)..y1.min(h) {
@@ -603,7 +650,7 @@ fn fill_rect(canvas: &mut RgbImage, x0: i32, y0: i32, x1: i32, y1: i32, c: [u8; 
     }
 }
 
-fn draw_line(canvas: &mut RgbImage, x0: i32, y0: i32, x1: i32, y1: i32, thickness: i32, c: [u8; 3]) {
+pub(crate) fn draw_line(canvas: &mut RgbImage, x0: i32, y0: i32, x1: i32, y1: i32, thickness: i32, c: [u8; 3]) {
     let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
     let r = thickness / 2;
     for i in 0..=steps {

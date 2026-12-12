@@ -7,6 +7,7 @@ description = "Ultra-lightweight, native Rust Elgato Stream Deck desktop app"
 [dependencies]
 ab_glyph = "0.2"
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+humantime = "2.4.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,6 +20,8 @@ features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
@@ -28,6 +31,7 @@ features = [
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_Performance",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",

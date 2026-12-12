@@ -102,8 +102,10 @@ pub fn import_from_elgato(profiles_v3_dir: &Path, cols: usize) -> io::Result<Dec
         brightness: 80,
         sleep_timeout_secs: 0,
         web_port: 47321,
+        dynamic_auto_switch: true,
         pages,
         folders,
+        dynamic_pages: crate::config::default_dynamic_pages(),
     })
 }
 
@@ -346,6 +348,9 @@ fn parse_action_key(
         bg: None,
         image,
         icon: None,
+        usage: Default::default(),
+        gpu: None,
+        net: Default::default(),
         widget: None,
         action,
     })

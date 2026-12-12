@@ -21,7 +21,8 @@ use windows_sys::Win32::System::Registry::{
     RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
-    AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess, PROCESS_TERMINATE,
+    AttachThreadInput, CreateMutexW, GetCurrentThreadId, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
     TerminateProcess,
 };
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -132,6 +133,99 @@ fn find_process_ids_by_name(target: &str) -> Vec<u32> {
         CloseHandle(snap);
     }
     pids
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ForegroundApp {
+    pub exe_name: String,
+    pub window_title: String,
+    pub pid: u32,
+}
+
+/// Returns the executable filename (e.g. `"Discord.exe"`) and window title of the
+/// currently focused top-level Windows foreground window.
+pub fn get_foreground_app() -> Option<ForegroundApp> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return None;
+        }
+
+        let mut title_buf = [0u16; 256];
+        let tlen = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+        let window_title = if tlen > 0 {
+            OsString::from_wide(&title_buf[..tlen as usize])
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            String::new()
+        };
+
+        let mut exe_name = String::new();
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if !h.is_null() {
+            let mut path_buf = [0u16; 1024];
+            let mut len = path_buf.len() as u32;
+            if QueryFullProcessImageNameW(h, 0, path_buf.as_mut_ptr(), &mut len) != 0 && len > 0 {
+                let full = OsString::from_wide(&path_buf[..len as usize])
+                    .to_string_lossy()
+                    .into_owned();
+                if let Some(fname) = Path::new(&full).file_name().and_then(|s| s.to_str()) {
+                    exe_name = fname.to_string();
+                }
+            }
+            CloseHandle(h);
+        }
+
+        if exe_name.is_empty() {
+            return None;
+        }
+        Some(ForegroundApp {
+            exe_name,
+            window_title,
+            pid,
+        })
+    }
+}
+
+/// Returns a list of currently running process executable names (e.g. `["discord.exe", ...]`).
+pub fn list_running_process_names() -> Vec<String> {
+    let mut names = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return names;
+        }
+        let mut entry: PROCESSENTRY32W = zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = OsString::from_wide(&entry.szExeFile[..len])
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                if !name.is_empty() {
+                    names.push(name);
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
+    names.sort();
+    names.dedup();
+    names
 }
 
 fn wide_null(s: &str) -> Vec<u16> {

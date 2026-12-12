@@ -61,13 +61,6 @@ impl SysSnapshot {
         let id = self.resolve_gpu_id(selected)?;
         self.gpu_pct.get(id).copied().flatten()
     }
-
-    pub fn gpu_series(&self, selected: Option<&str>) -> &[f32] {
-        self.resolve_gpu_id(selected)
-            .and_then(|id| self.gpu_history.get(id))
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-    }
 }
 
 pub struct SysMonitor {

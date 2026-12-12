@@ -298,17 +298,17 @@ impl super::Renderer {
             sysmon::mark_gpu_needed();
         }
         let snap = sysmon::shared_snapshot();
-        let (reading, history): (Option<f32>, &[f32]) = match metric {
-            SysMetric::Cpu => (snap.cpu_pct, &snap.cpu_history),
-            SysMetric::Gpu => (snap.gpu_reading(gpu_id), snap.gpu_series(gpu_id)),
-            SysMetric::Ram => (snap.ram_pct, &snap.ram_history),
+        let reading = match metric {
+            SysMetric::Cpu => snap.cpu_pct,
+            SysMetric::Gpu => snap.gpu_reading(gpu_id),
+            SysMetric::Ram => snap.ram_pct,
         };
         let key = (metric, gpu_id.unwrap_or_default().to_ascii_lowercase());
         let widget = self
             .sys_graphs
             .entry(key)
             .or_insert_with(|| SystemGraphWidget::new(metric));
-        widget.render(w, h, snap.seq, reading, history, icon_scale)
+        widget.render(w, h, reading, icon_scale)
     }
 
     pub fn net_graph_period(
@@ -655,8 +655,6 @@ pub struct SystemGraphWidget {
     from: Option<f32>,
     target: Option<f32>,
     changed: Instant,
-    last_seq: u64,
-    history: Vec<f32>,
 }
 
 impl SystemGraphWidget {
@@ -691,8 +689,8 @@ impl SystemGraphWidget {
             back,
             waves: [
                 Wave {
-                    amplitude: 0.018,
-                    cycles: 1.45,
+                    amplitude: 0.032,
+                    cycles: 1.12,
                     period: 7.4,
                     phase,
                 },
@@ -706,8 +704,6 @@ impl SystemGraphWidget {
             from: None,
             target: None,
             changed: Instant::now(),
-            last_seq: 0,
-            history: Vec::new(),
         }
     }
 
@@ -720,43 +716,26 @@ impl SystemGraphWidget {
         Some(start + (end - start) * smooth)
     }
 
-    pub fn render(
-        &mut self,
-        w: u32,
-        h: u32,
-        seq: u64,
-        reading: Option<f32>,
-        history: &[f32],
-        icon_scale: f32,
-    ) -> RgbImage {
+    /// Eases the reservoir toward the latest reading, like the RAM and AI usage widgets.
+    pub fn render(&mut self, w: u32, h: u32, reading: Option<f32>, icon_scale: f32) -> RgbImage {
         let now = Instant::now();
         let clamped = reading.map(|v| v.clamp(0.0, 100.0));
-        if seq != self.last_seq || self.target != clamped {
-            let current = self.eased(now);
-            self.from = current.or(clamped);
+        if self.target != clamped {
+            self.from = self.eased(now).or(clamped);
             self.target = clamped;
             self.changed = now;
-            self.last_seq = seq;
-            if !history.is_empty() {
-                self.history.clear();
-                self.history.extend_from_slice(history);
-            }
         }
-        let u = (now.duration_since(self.changed).as_secs_f32() / Self::TRANSITION_SECS)
-            .clamp(0.0, 1.0);
-        let scroll = u * u * (3.0 - 2.0 * u);
         self.frame(
             w,
             h,
             self.eased(now),
             self.target,
-            scroll,
             START.elapsed().as_secs_f64(),
             icon_scale,
         )
     }
 
-    /// Preview/test renderer without live hardware history.
+    /// Preview renderer for the editor; identical to the live reservoir.
     pub fn render_preview(
         &mut self,
         w: u32,
@@ -764,47 +743,7 @@ impl SystemGraphWidget {
         pct: Option<f32>,
         icon_scale: f32,
     ) -> RgbImage {
-        let now = Instant::now();
-        let clamped = pct.map(|v| v.clamp(0.0, 100.0));
-        if self.target != clamped {
-            self.from = self.eased(now).or(clamped);
-            self.target = clamped;
-            self.changed = now;
-        }
-        self.history.clear();
-        self.frame(
-            w,
-            h,
-            self.eased(now),
-            self.target,
-            1.0,
-            START.elapsed().as_secs_f64(),
-            icon_scale,
-        )
-    }
-
-    fn sample_curve(&self, u: f32, level: f32, scroll: f32) -> f32 {
-        if self.history.len() >= 3 {
-            let span = (self.history.len() - 2) as f32;
-            let pos = scroll + u * span;
-            let i0 = (pos.floor() as usize).min(self.history.len() - 1);
-            let i1 = (i0 + 1).min(self.history.len() - 1);
-            let frac = (pos - i0 as f32).clamp(0.0, 1.0);
-            let a = self.history[i0].clamp(0.0, 100.0) / 100.0;
-            let b = self.history[i1].clamp(0.0, 100.0) / 100.0;
-            let mut val = a + (b - a) * frac;
-            // Anchor the trailing right edge smoothly to the live eased level
-            if u > 0.85 {
-                let blend = ((u - 0.85) / 0.15).clamp(0.0, 1.0);
-                val = val + (level - val) * blend * 0.5;
-            }
-            val
-        } else {
-            // Structured telemetry waveform around the target level when no history exists yet
-            let fade = (level.min(1.0 - level) / 0.12).clamp(0.0, 1.0);
-            let ridge = (u * 2.8 * TAU).sin() * 0.032 + (u * 5.7 * TAU + 0.9).sin() * 0.018;
-            (level + fade * ridge).clamp(0.0, 1.0)
-        }
+        self.render(w, h, pct, icon_scale)
     }
 
     fn draw_icon(&mut self, img: &mut RgbImage, icon_scale: f32) {
@@ -886,7 +825,6 @@ impl SystemGraphWidget {
         h: u32,
         eased: Option<f32>,
         display_target: Option<f32>,
-        scroll: f32,
         seconds: f64,
         icon_scale: f32,
     ) -> RgbImage {
@@ -910,10 +848,10 @@ impl SystemGraphWidget {
             let mut min_fy = hf;
             for x in 0..w as usize {
                 let u = (x as f32 + 0.5) / wf;
-                let base_lvl = self.sample_curve(u, level, scroll);
+                let base_lvl = level;
                 let fade = (base_lvl.min(1.0 - base_lvl) / 0.10).clamp(0.0, 1.0);
                 let f_lvl = (base_lvl + fade * self.waves[0].height(u, times[0])).clamp(0.0, 1.0);
-                let b_base = self.sample_curve((u - 0.06).clamp(0.0, 1.0), level, scroll);
+                let b_base = level;
                 let b_fade = (b_base.min(1.0 - b_base) / 0.10).clamp(0.0, 1.0);
                 let b_lvl =
                     (b_base + b_fade * (0.015 + self.waves[1].height(u, times[1]))).clamp(0.0, 1.0);
@@ -1208,20 +1146,18 @@ mod tests {
             .enumerate()
         {
             let mut widget = SystemGraphWidget::new(m);
-            // Row 0: realistic live history curve
-            widget.history = histories[x].to_vec();
+            // Row 0: typical live load level
             let last = *histories[x].last().unwrap();
             image::imageops::replace(
                 &mut sheet,
-                &widget.frame(180, 180, Some(last), Some(last), 1.0, 0.0, 1.0),
+                &widget.frame(180, 180, Some(last), Some(last), 0.0, 1.0),
                 x as i64 * 180,
                 0,
             );
             // Row 1: 100% full
-            widget.history = vec![100.0; 16];
             image::imageops::replace(
                 &mut sheet,
-                &widget.frame(180, 180, Some(100.0), Some(100.0), 1.0, 0.0, 1.0),
+                &widget.frame(180, 180, Some(100.0), Some(100.0), 0.0, 1.0),
                 x as i64 * 180,
                 180,
             );
@@ -1231,10 +1167,9 @@ mod tests {
                 SysMetric::Gpu => Some(25.0),
                 SysMetric::Ram => None,
             };
-            widget.history = row2.map(|v| vec![v; 16]).unwrap_or_default();
             image::imageops::replace(
                 &mut sheet,
-                &widget.frame(180, 180, row2, row2, 1.0, 0.0, 1.0),
+                &widget.frame(180, 180, row2, row2, 0.0, 1.0),
                 x as i64 * 180,
                 360,
             );
@@ -1247,8 +1182,7 @@ mod tests {
         for m in [SysMetric::Cpu, SysMetric::Gpu, SysMetric::Ram] {
             let mut widget = SystemGraphWidget::new(m);
             for pct in [0., 25., 50., 75., 100.] {
-                widget.history = vec![pct; 16];
-                let img = widget.frame(96, 96, Some(pct), Some(pct), 1.0, 0.0, 1.0);
+                let img = widget.frame(96, 96, Some(pct), Some(pct), 0.0, 1.0);
                 // Sample edge column x=0 (clear of centered text) to verify fill height
                 let filled = (0..96).filter(|y| img.get_pixel(0, *y).0 != BG).count();
                 assert!(
@@ -1272,14 +1206,12 @@ mod tests {
         // Verify native Stream Deck encoding across all supported device profiles
         use crate::protocol::DeviceSpec;
         let mut sys = SystemGraphWidget::new(SysMetric::Gpu);
-        sys.history = vec![42.0; 16];
         for spec in (0..=u16::MAX).filter_map(DeviceSpec::from_pid) {
             let img = sys.frame(
                 spec.key_width,
                 spec.key_height,
                 Some(42.0),
                 Some(42.0),
-                1.0,
                 1.0,
                 1.0,
             );
@@ -1323,9 +1255,9 @@ mod tests {
         assert!(large.0 > small.0 && large.1 > small.1);
 
         let mut sys = SystemGraphWidget::new(SysMetric::Cpu);
-        sys.frame(120, 120, Some(50.0), Some(50.0), 1.0, 0.0, 0.6);
+        sys.frame(120, 120, Some(50.0), Some(50.0), 0.0, 0.6);
         let small = sys.icon.as_ref().unwrap().2.dimensions();
-        sys.frame(120, 120, Some(50.0), Some(50.0), 1.0, 0.0, 1.4);
+        sys.frame(120, 120, Some(50.0), Some(50.0), 0.0, 1.4);
         let large = sys.icon.as_ref().unwrap().2.dimensions();
         assert!(large.0 > small.0 && large.1 > small.1);
 

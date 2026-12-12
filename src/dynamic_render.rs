@@ -18,13 +18,41 @@ const ICON_HEADPHONES: &[u8] = include_bytes!("../assets/discord/headphones.png"
 const ICON_SCREEN_SHARE: &[u8] = include_bytes!("../assets/discord/screen_share.png");
 const ICON_LEAVE_CALL: &[u8] = include_bytes!("../assets/discord/leave_call.png");
 const ICON_SOUNDBOARD: &[u8] = include_bytes!("../assets/discord/soundboard.png");
-const ICON_SETTINGS: &[u8] = include_bytes!("../assets/discord/settings.png");
-const ICON_HOME: &[u8] = include_bytes!("../assets/discord/home.png");
+const ICON_SETTINGS: &[u8] = include_bytes!("../assets/icons/settings.png");
+const ICON_HOME: &[u8] = include_bytes!("../assets/icons/home.png");
 const ICON_SLEEP: &[u8] = include_bytes!("../assets/sleep.png");
+
+const ICON_TERMINAL: &[u8] = include_bytes!("../assets/icons/terminal.png");
+const ICON_FOLDER: &[u8] = include_bytes!("../assets/icons/folder.png");
+const ICON_LINK: &[u8] = include_bytes!("../assets/icons/link.png");
+const ICON_APPS: &[u8] = include_bytes!("../assets/icons/apps.png");
+const ICON_LOCK: &[u8] = include_bytes!("../assets/icons/lock.png");
+const ICON_CLOSE: &[u8] = include_bytes!("../assets/icons/close.png");
+const ICON_WEB: &[u8] = include_bytes!("../assets/icons/web.png");
+const ICON_WINDOWS: &[u8] = include_bytes!("../assets/icons/windows.png");
+const ICON_APPLE: &[u8] = include_bytes!("../assets/icons/apple.png");
+const ICON_LINUX: &[u8] = include_bytes!("../assets/icons/linux.png");
+const ICON_ARROW_UP: &[u8] = include_bytes!("../assets/icons/arrow_up.png");
+const ICON_ARROW_DOWN: &[u8] = include_bytes!("../assets/icons/arrow_down.png");
+const ICON_ARROW_LEFT: &[u8] = include_bytes!("../assets/icons/arrow_left.png");
+const ICON_ARROW_RIGHT: &[u8] = include_bytes!("../assets/icons/arrow_right.png");
+const ICON_REFRESH: &[u8] = include_bytes!("../assets/icons/refresh.png");
+const ICON_BOOKMARK: &[u8] = include_bytes!("../assets/icons/bookmark.png");
+const ICON_BOLT: &[u8] = include_bytes!("../assets/bolt.png");
 
 static BOLD_FONT: LazyLock<Option<FontVec>> = LazyLock::new(load_system_font);
 
-struct DiscordIcons {
+#[derive(Clone, Copy)]
+pub enum BundledIcon {
+    /// Monochrome icon tinted directly to the user's chosen icon color.
+    Monochrome(&'static RgbaImage),
+    /// Monochrome icon with a semantic red accent (e.g. muted mic slash) preserved during tinting.
+    PreserveRedAccent(&'static RgbaImage),
+    /// Fixed-color semantic icon (e.g. red leave-call phone).
+    FixedColor(&'static RgbaImage),
+}
+
+struct BundledIcons {
     mic: RgbaImage,
     mic_muted: RgbaImage,
     headphones: RgbaImage,
@@ -34,6 +62,23 @@ struct DiscordIcons {
     settings: RgbaImage,
     home: RgbaImage,
     sleep: RgbaImage,
+    terminal: RgbaImage,
+    folder: RgbaImage,
+    link: RgbaImage,
+    apps: RgbaImage,
+    lock: RgbaImage,
+    close: RgbaImage,
+    web: RgbaImage,
+    windows: RgbaImage,
+    apple: RgbaImage,
+    linux: RgbaImage,
+    arrow_up: RgbaImage,
+    arrow_down: RgbaImage,
+    arrow_left: RgbaImage,
+    arrow_right: RgbaImage,
+    refresh: RgbaImage,
+    bookmark: RgbaImage,
+    bolt: RgbaImage,
 }
 
 fn decode_png(bytes: &[u8]) -> RgbaImage {
@@ -42,7 +87,7 @@ fn decode_png(bytes: &[u8]) -> RgbaImage {
         .unwrap_or_else(|_| RgbaImage::new(1, 1))
 }
 
-static DISCORD_ICONS: LazyLock<DiscordIcons> = LazyLock::new(|| DiscordIcons {
+static BUNDLED_ICONS: LazyLock<BundledIcons> = LazyLock::new(|| BundledIcons {
     mic: decode_png(ICON_MIC),
     mic_muted: decode_png(ICON_MIC_MUTED),
     headphones: decode_png(ICON_HEADPHONES),
@@ -52,22 +97,92 @@ static DISCORD_ICONS: LazyLock<DiscordIcons> = LazyLock::new(|| DiscordIcons {
     settings: decode_png(ICON_SETTINGS),
     home: decode_png(ICON_HOME),
     sleep: decode_png(ICON_SLEEP),
+    terminal: decode_png(ICON_TERMINAL),
+    folder: decode_png(ICON_FOLDER),
+    link: decode_png(ICON_LINK),
+    apps: decode_png(ICON_APPS),
+    lock: decode_png(ICON_LOCK),
+    close: decode_png(ICON_CLOSE),
+    web: decode_png(ICON_WEB),
+    windows: decode_png(ICON_WINDOWS),
+    apple: decode_png(ICON_APPLE),
+    linux: decode_png(ICON_LINUX),
+    arrow_up: decode_png(ICON_ARROW_UP),
+    arrow_down: decode_png(ICON_ARROW_DOWN),
+    arrow_left: decode_png(ICON_ARROW_LEFT),
+    arrow_right: decode_png(ICON_ARROW_RIGHT),
+    refresh: decode_png(ICON_REFRESH),
+    bookmark: decode_png(ICON_BOOKMARK),
+    bolt: decode_png(ICON_BOLT),
 });
 
-/// Returns a bundled icon RGBA image for built-in PNG icon names (`discord_*`, `sleep`).
-pub fn bundled_discord_icon(name: &str) -> Option<&'static RgbaImage> {
-    let icons = &*DISCORD_ICONS;
+/// Returns a bundled icon entry for built-in PNG icon names.
+pub fn bundled_icon(name: &str) -> Option<BundledIcon> {
+    let icons = &*BUNDLED_ICONS;
     match name {
-        "discord_mic" => Some(&icons.mic),
-        "discord_muted" => Some(&icons.mic_muted),
-        "discord_deafen" => Some(&icons.headphones),
-        "discord_share" => Some(&icons.screen_share),
-        "discord_leave" => Some(&icons.leave_call),
-        "discord_soundboard" => Some(&icons.soundboard),
-        "discord_settings" => Some(&icons.settings),
-        "discord_home" => Some(&icons.home),
-        "sleep" => Some(&icons.sleep),
+        "terminal" | "cmd" => Some(BundledIcon::Monochrome(&icons.terminal)),
+        "folder" => Some(BundledIcon::Monochrome(&icons.folder)),
+        "link" => Some(BundledIcon::Monochrome(&icons.link)),
+        "apps" | "grid" => Some(BundledIcon::Monochrome(&icons.apps)),
+        "home" | "discord_home" => Some(BundledIcon::Monochrome(&icons.home)),
+        "lock" => Some(BundledIcon::Monochrome(&icons.lock)),
+        "close" | "x" => Some(BundledIcon::Monochrome(&icons.close)),
+        "web" => Some(BundledIcon::Monochrome(&icons.web)),
+        "windows" => Some(BundledIcon::Monochrome(&icons.windows)),
+        "apple" => Some(BundledIcon::Monochrome(&icons.apple)),
+        "linux" => Some(BundledIcon::Monochrome(&icons.linux)),
+        "arrow_up" => Some(BundledIcon::Monochrome(&icons.arrow_up)),
+        "arrow_down" => Some(BundledIcon::Monochrome(&icons.arrow_down)),
+        "arrow_left" | "back" | "prev_page" => Some(BundledIcon::Monochrome(&icons.arrow_left)),
+        "arrow_right" | "next_page" => Some(BundledIcon::Monochrome(&icons.arrow_right)),
+        "refresh" => Some(BundledIcon::Monochrome(&icons.refresh)),
+        "bookmark" => Some(BundledIcon::Monochrome(&icons.bookmark)),
+        "settings" | "discord_settings" => Some(BundledIcon::Monochrome(&icons.settings)),
+        "sleep" => Some(BundledIcon::Monochrome(&icons.sleep)),
+        "mic" | "discord_mic" => Some(BundledIcon::Monochrome(&icons.mic)),
+        "mute" | "discord_muted" => Some(BundledIcon::PreserveRedAccent(&icons.mic_muted)),
+        "audio" | "headphones" | "discord_deafen" => {
+            Some(BundledIcon::Monochrome(&icons.headphones))
+        }
+        "desktop" | "discord_share" => Some(BundledIcon::Monochrome(&icons.screen_share)),
+        "discord_soundboard" => Some(BundledIcon::Monochrome(&icons.soundboard)),
+        "discord_leave" => Some(BundledIcon::FixedColor(&icons.leave_call)),
+        "bolt" | "dynamic_bolt" => Some(BundledIcon::Monochrome(&icons.bolt)),
         _ => None,
+    }
+}
+
+/// Tints a bundled RGBA icon to `color`, preserving alpha and any semantic red accent.
+pub fn tint_bundled_icon(icon: BundledIcon, color: [u8; 3]) -> RgbaImage {
+    match icon {
+        BundledIcon::FixedColor(src) => src.clone(),
+        BundledIcon::Monochrome(src) => {
+            let mut out = src.clone();
+            for p in out.pixels_mut() {
+                if p.0[3] > 0 {
+                    p.0[0] = color[0];
+                    p.0[1] = color[1];
+                    p.0[2] = color[2];
+                }
+            }
+            out
+        }
+        BundledIcon::PreserveRedAccent(src) => {
+            let mut out = src.clone();
+            for p in out.pixels_mut() {
+                let [r, g, b, a] = p.0;
+                if a == 0 {
+                    continue;
+                }
+                let is_red_accent = r > 150 && r > g.saturating_add(45) && r > b.saturating_add(45);
+                if !is_red_accent {
+                    p.0[0] = color[0];
+                    p.0[1] = color[1];
+                    p.0[2] = color[2];
+                }
+            }
+            out
+        }
     }
 }
 
@@ -76,12 +191,13 @@ pub fn render_dynamic_widget(
     kind: WidgetKind,
     custom_title: Option<&str>,
     bg: [u8; 3],
+    icon_color: [u8; 3],
     w: u32,
     h: u32,
 ) -> RgbImage {
     if kind.is_discord() {
         let ds = discord::snapshot();
-        return render_discord_widget(kind, custom_title, &ds, bg, w, h);
+        return render_discord_widget(kind, custom_title, &ds, bg, icon_color, w, h);
     }
     let lol = lolmon::snapshot();
     render_lol_widget(kind, &lol, bg, w, h)
@@ -92,11 +208,17 @@ fn render_discord_widget(
     custom_title: Option<&str>,
     ds: &DiscordSnapshot,
     base_bg: [u8; 3],
+    icon_color: [u8; 3],
     w: u32,
     h: u32,
 ) -> RgbImage {
-    let icons = &*DISCORD_ICONS;
-    let mint = [122, 228, 196];
+    let icons = &*BUNDLED_ICONS;
+    let accent_col = icon_color;
+    let soft_border = [
+        ((icon_color[0] as u16) * 35 / 100) as u8,
+        ((icon_color[1] as u16) * 35 / 100) as u8,
+        ((icon_color[2] as u16) * 35 / 100) as u8,
+    ];
     let red = [236, 76, 86];
     let blurple = [108, 122, 255];
     let dark_red_bg = [36, 14, 19];
@@ -108,22 +230,22 @@ fn render_discord_widget(
                 (
                     dark_red_bg,
                     red,
-                    &icons.mic_muted,
+                    tint_bundled_icon(BundledIcon::PreserveRedAccent(&icons.mic_muted), accent_col),
                     custom_title.unwrap_or("MUTED"),
                     red,
                 )
             } else {
                 (
                     base_bg,
-                    [44, 72, 66],
-                    &icons.mic,
+                    soft_border,
+                    tint_bundled_icon(BundledIcon::Monochrome(&icons.mic), accent_col),
                     custom_title.unwrap_or("MIC ON"),
-                    mint,
+                    accent_col,
                 )
             };
             let mut canvas = RgbImage::from_pixel(w, h, Rgb(bg));
             draw_rounded_border(&mut canvas, border);
-            blit_scaled_centered_top(&mut canvas, icon, 0.72, 0.41);
+            blit_scaled_centered_top(&mut canvas, &icon, 0.72, 0.41);
             draw_centered_text(&mut canvas, label, (h as f32) * 0.165, lbl_col, TitleAlign::Bottom);
             canvas
         }
@@ -131,11 +253,12 @@ fn render_discord_widget(
             let (bg, border, label, lbl_col) = if ds.deafened {
                 (dark_red_bg, red, custom_title.unwrap_or("DEAF"), red)
             } else {
-                (base_bg, [44, 72, 66], custom_title.unwrap_or("DEAFEN"), mint)
+                (base_bg, soft_border, custom_title.unwrap_or("DEAFEN"), accent_col)
             };
             let mut canvas = RgbImage::from_pixel(w, h, Rgb(bg));
             draw_rounded_border(&mut canvas, border);
-            blit_scaled_centered_top(&mut canvas, &icons.headphones, 0.72, 0.41);
+            let icon = tint_bundled_icon(BundledIcon::Monochrome(&icons.headphones), accent_col);
+            blit_scaled_centered_top(&mut canvas, &icon, 0.72, 0.41);
             if ds.deafened {
                 let pad = (w as i32 * 22) / 100;
                 let cy = (h as i32 * 41) / 100;
@@ -157,11 +280,12 @@ fn render_discord_widget(
             let (bg, border, label, lbl_col) = if ds.screen_sharing {
                 (dark_purple_bg, blurple, custom_title.unwrap_or("LIVE"), [160, 175, 255])
             } else {
-                (base_bg, [44, 72, 66], custom_title.unwrap_or("SHARE"), mint)
+                (base_bg, soft_border, custom_title.unwrap_or("SHARE"), accent_col)
             };
             let mut canvas = RgbImage::from_pixel(w, h, Rgb(bg));
             draw_rounded_border(&mut canvas, border);
-            blit_scaled_centered_top(&mut canvas, &icons.screen_share, 0.72, 0.42);
+            let icon = tint_bundled_icon(BundledIcon::Monochrome(&icons.screen_share), accent_col);
+            blit_scaled_centered_top(&mut canvas, &icon, 0.72, 0.42);
             if ds.screen_sharing {
                 let pill_w = (w as i32 * 36) / 100;
                 let pill_h = (h as i32 * 18) / 100;
@@ -186,7 +310,7 @@ fn render_discord_widget(
             canvas
         }
         WidgetKind::DiscordLeaveCall => {
-            let bg = if ds.leave_flash { [72, 18, 22] } else { [24, 14, 17] };
+            let bg = if ds.leave_flash { [72, 18, 22] } else { [0, 0, 0] };
             let border = if ds.leave_flash { [255, 110, 115] } else { [120, 42, 48] };
             let label = if ds.leave_flash {
                 "LEFT"
@@ -203,11 +327,12 @@ fn render_discord_widget(
             let (bg, border, lbl_col) = if ds.soundboard_active {
                 (dark_purple_bg, blurple, [160, 175, 255])
             } else {
-                (base_bg, [44, 72, 66], mint)
+                (base_bg, soft_border, accent_col)
             };
             let mut canvas = RgbImage::from_pixel(w, h, Rgb(bg));
             draw_rounded_border(&mut canvas, border);
-            blit_scaled_centered_top(&mut canvas, &icons.soundboard, 0.68, 0.40);
+            let icon = tint_bundled_icon(BundledIcon::Monochrome(&icons.soundboard), accent_col);
+            blit_scaled_centered_top(&mut canvas, &icon, 0.68, 0.40);
             draw_centered_text(
                 &mut canvas,
                 custom_title.unwrap_or("SOUNDS"),
@@ -218,7 +343,7 @@ fn render_discord_widget(
             canvas
         }
         WidgetKind::DiscordStatus => {
-            let mut canvas = RgbImage::from_pixel(w, h, Rgb([14, 16, 24]));
+            let mut canvas = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
             let accent = if ds.in_call {
                 [80, 226, 152]
             } else if ds.running {
@@ -280,9 +405,9 @@ fn render_discord_widget(
             let bar_y0 = (h as i32 * 73) / 100;
             let bar_y1 = h as i32 - 4;
             let mic_bg = if ds.muted { [120, 32, 38] } else { [24, 58, 48] };
-            let mic_fg = if ds.muted { [255, 195, 198] } else { mint };
+            let mic_fg = if ds.muted { [255, 195, 198] } else { accent_col };
             let deaf_bg = if ds.deafened { [120, 32, 38] } else { [24, 58, 48] };
-            let deaf_fg = if ds.deafened { [255, 195, 198] } else { mint };
+            let deaf_fg = if ds.deafened { [255, 195, 198] } else { accent_col };
             fill_rect(&mut canvas, 4, bar_y0, half - 1, bar_y1, mic_bg);
             fill_rect(&mut canvas, half + 1, bar_y0, w as i32 - 4, bar_y1, deaf_bg);
             let by = (bar_y0 + bar_y1) as f32 * 0.5;
@@ -335,7 +460,7 @@ fn render_lol_widget(
         WidgetKind::LolKda => render_lol_kda(lol, w, h),
         WidgetKind::LolAllyTeam => render_lol_team_overview(&lol.allies, false, lol.connected, w, h),
         WidgetKind::LolEnemyTeam => render_lol_team_overview(&lol.enemies, true, lol.connected, w, h),
-        _ => RgbImage::from_pixel(w, h, Rgb([14, 16, 22])),
+        _ => RgbImage::from_pixel(w, h, Rgb([0, 0, 0])),
     }
 }
 
@@ -365,7 +490,7 @@ fn render_lol_player_tile(
     };
 
     let Some(p) = player.filter(|_| connected) else {
-        let mut canvas = RgbImage::from_pixel(w, h, Rgb([13, 15, 21]));
+        let mut canvas = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
         draw_rounded_border(&mut canvas, [42, 46, 58]);
         fill_rect(&mut canvas, 3, 3, w as i32 - 3, (h as i32 * 24) / 100, team_header_bg);
         let hdr = format!("{} {}", if is_enemy { "E" } else { "A" }, role);
@@ -378,7 +503,7 @@ fn render_lol_player_tile(
     let bg = if p.is_dead {
         if is_enemy { [42, 14, 18] } else { [24, 18, 34] }
     } else {
-        [13, 16, 22]
+        [0, 0, 0]
     };
     let border = if p.is_me {
         [122, 228, 196]
@@ -505,7 +630,7 @@ fn render_lol_player_tile(
 }
 
 fn render_lol_objectives(lol: &LolSnapshot, w: u32, h: u32) -> RgbImage {
-    let mut canvas = RgbImage::from_pixel(w, h, Rgb([13, 15, 22]));
+    let mut canvas = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
     draw_rounded_border(&mut canvas, [235, 165, 68]);
 
     let mid_y = h as i32 / 2;
@@ -585,7 +710,7 @@ fn render_lol_single_obj(
     } else {
         [192, 118, 255]
     };
-    let mut canvas = RgbImage::from_pixel(w, h, Rgb([14, 16, 23]));
+    let mut canvas = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
     draw_rounded_border(&mut canvas, accent);
 
     let title = if is_dragon && !obj.element.is_empty() {
@@ -617,7 +742,7 @@ fn render_lol_single_obj(
 }
 
 fn render_lol_nexus(lol: &LolSnapshot, w: u32, h: u32) -> RgbImage {
-    let mut canvas = RgbImage::from_pixel(w, h, Rgb([13, 16, 23]));
+    let mut canvas = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
     let any_exposed = lol.connected
         && (lol.ally_structures.nexus_exposed || lol.enemy_structures.nexus_exposed);
     let border = if any_exposed {
@@ -693,7 +818,7 @@ fn render_lol_nexus(lol: &LolSnapshot, w: u32, h: u32) -> RgbImage {
 }
 
 fn render_lol_inhibitors(lol: &LolSnapshot, w: u32, h: u32) -> RgbImage {
-    let mut canvas = RgbImage::from_pixel(w, h, Rgb([13, 16, 23]));
+    let mut canvas = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
     draw_rounded_border(&mut canvas, [122, 210, 196]);
 
     draw_text_at(&mut canvas, "INHIBS", (h as f32) * 0.145, [190, 224, 220], w as f32 * 0.5, h as f32 * 0.13);
@@ -769,7 +894,7 @@ fn render_lol_inhibitors(lol: &LolSnapshot, w: u32, h: u32) -> RgbImage {
 
 fn render_lol_cs(lol: &LolSnapshot, w: u32, h: u32) -> RgbImage {
     let accent = [108, 224, 202];
-    let mut canvas = RgbImage::from_pixel(w, h, Rgb([13, 18, 23]));
+    let mut canvas = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
     draw_rounded_border(&mut canvas, accent);
     draw_text_at(&mut canvas, "CS", (h as f32) * 0.16, accent, w as f32 * 0.5, h as f32 * 0.18);
     let val = if lol.connected {
@@ -789,7 +914,7 @@ fn render_lol_cs(lol: &LolSnapshot, w: u32, h: u32) -> RgbImage {
 
 fn render_lol_gold(lol: &LolSnapshot, w: u32, h: u32) -> RgbImage {
     let gold_col = [248, 202, 74];
-    let mut canvas = RgbImage::from_pixel(w, h, Rgb([20, 18, 12]));
+    let mut canvas = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
     draw_rounded_border(&mut canvas, gold_col);
     draw_text_at(&mut canvas, "GOLD", (h as f32) * 0.155, gold_col, w as f32 * 0.5, h as f32 * 0.18);
     let val = if lol.connected {
@@ -809,7 +934,7 @@ fn render_lol_gold(lol: &LolSnapshot, w: u32, h: u32) -> RgbImage {
 
 fn render_lol_kda(lol: &LolSnapshot, w: u32, h: u32) -> RgbImage {
     let accent = [122, 228, 196];
-    let mut canvas = RgbImage::from_pixel(w, h, Rgb([14, 17, 24]));
+    let mut canvas = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
     draw_rounded_border(&mut canvas, accent);
     draw_text_at(&mut canvas, "K / D / A", (h as f32) * 0.145, accent, w as f32 * 0.5, h as f32 * 0.18);
     let val = if lol.connected {
@@ -840,7 +965,7 @@ fn render_lol_team_overview(
     h: u32,
 ) -> RgbImage {
     let accent = if is_enemy { [235, 82, 92] } else { [82, 182, 255] };
-    let mut canvas = RgbImage::from_pixel(w, h, Rgb([13, 15, 22]));
+    let mut canvas = RgbImage::from_pixel(w, h, Rgb([0, 0, 0]));
     draw_rounded_border(&mut canvas, accent);
 
     let title = if is_enemy { "ENEMY" } else { "ALLY" };
@@ -1021,16 +1146,25 @@ mod tests {
                 let bg = kc
                     .bg
                     .as_deref()
-                    .map(|s| parse_hex_color(s, [14, 16, 22]))
-                    .unwrap_or([14, 16, 22]);
+                    .map(|s| parse_hex_color(s, [0, 0, 0]))
+                    .unwrap_or([0, 0, 0]);
                 match kc.widget {
-                    Some(w) if w.is_discord() || w.is_lol() => {
-                        render_dynamic_widget(w, kc.title.as_deref(), bg, tile_px, tile_px)
-                    }
+                    Some(w) if w.is_discord() || w.is_lol() => render_dynamic_widget(
+                        w,
+                        kc.title.as_deref(),
+                        bg,
+                        kc.resolved_icon_rgb(crate::config::DEFAULT_ICON_COLOR),
+                        tile_px,
+                        tile_px,
+                    ),
                     Some(WidgetKind::Clock) => {
                         renderer.render_clock_rgb("06:15", "PM · FRI", bg, [122, 228, 196], tile_px, tile_px)
                     }
-                    _ => renderer.render_tile_rgb(&kc.to_tile_spec(false), tile_px, tile_px),
+                    _ => renderer.render_tile_rgb(
+                        &kc.to_tile_spec(false, crate::config::DEFAULT_ICON_COLOR),
+                        tile_px,
+                        tile_px,
+                    ),
                 }
             } else {
                 RgbImage::from_pixel(tile_px, tile_px, Rgb([26, 28, 34]))
@@ -1063,5 +1197,69 @@ mod tests {
             let _ = l_img_with_portraits.save(p.join("league_dynamic_preview_v2.png"));
         }
         crate::lolmon::set_demo_mode(false);
+    }
+
+    #[test]
+    fn bundled_generic_icons_decode_and_tint_cleanly() {
+        let names = [
+            "terminal",
+            "folder",
+            "link",
+            "apps",
+            "home",
+            "lock",
+            "close",
+            "web",
+            "windows",
+            "apple",
+            "linux",
+            "arrow_up",
+            "arrow_down",
+            "arrow_left",
+            "arrow_right",
+            "refresh",
+            "bookmark",
+            "settings",
+            "sleep",
+            "mic",
+            "mute",
+            "audio",
+            "desktop",
+        ];
+        let target = [167u8, 139, 250]; // violet
+        for name in names {
+            let icon = bundled_icon(name).unwrap_or_else(|| panic!("missing bundled icon: {name}"));
+            let tinted = tint_bundled_icon(icon, target);
+            assert!(tinted.width() >= 128 && tinted.height() >= 128, "{name} bad size");
+            let has_target = tinted
+                .pixels()
+                .any(|p| p.0[3] > 200 && p.0[0] == target[0] && p.0[1] == target[1] && p.0[2] == target[2]);
+            assert!(has_target, "{name} did not tint to target color");
+        }
+
+        // Verify muted mic preserves its red slash while tinting the mic body
+        let muted = tint_bundled_icon(bundled_icon("mute").unwrap(), [90, 200, 250]);
+        let has_red_slash = muted
+            .pixels()
+            .any(|p| p.0[3] > 200 && p.0[0] > 200 && p.0[1] < 100 && p.0[2] < 100);
+        let has_sky_body = muted
+            .pixels()
+            .any(|p| p.0[3] > 200 && p.0[0] == 90 && p.0[1] == 200 && p.0[2] == 250);
+        assert!(has_red_slash, "muted mic should keep red slash");
+        assert!(has_sky_body, "muted mic body should tint to sky blue");
+
+        // Verify TileSpec inherits global color and respects per-key override
+        let mut renderer = Renderer::new();
+        let tile = crate::render::TileSpec {
+            bg: [0, 0, 0],
+            icon: Some("folder".into()),
+            icon_color: [255, 107, 107],
+            ..Default::default()
+        };
+        let rendered = renderer.render_tile_rgb(&tile, 72, 72);
+        let has_coral = rendered
+            .pixels()
+            .any(|p| p.0[0] > 220 && p.0[1] < 140 && p.0[2] < 140);
+        assert!(has_coral, "rendered tile should contain coral icon pixels");
     }
 }

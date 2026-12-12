@@ -74,6 +74,15 @@ Select a key, open **Live widget → Network Monitoring**, and choose **Ping** (
 - **Download / Upload Speed**: Live 64-bit OS interface byte counters via `GetIfTable2` + `GetBestInterface` every 1s with adapter selection (`Auto` or any interface), adaptive rolling ceiling or fixed max Mbps scale, and optional manual speed calibration in the desktop inspector.
 - Run `cargo test netmon_proof -- --ignored` to generate `target/netmon-proof.png`.
 
+## Elgato Marketplace (personal testing)
+
+Click **Marketplace** in the sidebar, then **Open Elgato Marketplace**. FastDeck opens Elgato's own site in a WebView2 window; sign in with your Elgato account, get an item (free or bought), and press **Open in Stream Deck**. The item installs into FastDeck's library (`%APPDATA%\FastDeck\Marketplace`) instead of the official app. Elgato's server only hands out items your account owns.
+
+- **Icon packs**: pick icons from the grid button next to *Upload* in the key inspector (PNG/JPG/WebP; SVG icons aren't supported yet).
+- **Profiles**: **Add as pages** converts the profile into FastDeck pages.
+- **Plugins**: stored and listed; they run once FastDeck has a plugin host.
+- Already have a `.streamDeckIconPack` / `.streamDeckProfile` / `.streamDeckPlugin` file? Use **Install a downloaded file**, or `fastdeck marketplace install <file>`.
+
 ## Shipping Updates (Auto-Delivered to App)
 
 1. Bump `version` in `Cargo.toml` (e.g. `0.2.0`).

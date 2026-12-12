@@ -336,7 +336,7 @@ fn wide_null(s: &str) -> Vec<u16> {
 
 type ProgressCb = Box<dyn FnMut(u64, u64)>;
 
-fn winhttp_get_bytes(
+pub(crate) fn winhttp_get_bytes(
     url: &str,
     is_github_api: bool,
     mut on_progress: Option<ProgressCb>,
@@ -344,13 +344,17 @@ fn winhttp_get_bytes(
     let url_wide = wide_null(url);
 
     let mut host_buf = [0u16; 256];
-    let mut path_buf = [0u16; 2048];
+    let mut path_buf = vec![0u16; 4096];
+    let mut extra_buf = vec![0u16; 8192];
     let mut comps: URL_COMPONENTS = unsafe { zeroed() };
     comps.dwStructSize = std::mem::size_of::<URL_COMPONENTS>() as u32;
     comps.lpszHostName = host_buf.as_mut_ptr();
     comps.dwHostNameLength = host_buf.len() as u32;
     comps.lpszUrlPath = path_buf.as_mut_ptr();
     comps.dwUrlPathLength = path_buf.len() as u32;
+    // Signed download links carry their credentials in the query string.
+    comps.lpszExtraInfo = extra_buf.as_mut_ptr();
+    comps.dwExtraInfoLength = extra_buf.len() as u32;
 
     unsafe {
         if WinHttpCrackUrl(
@@ -362,6 +366,9 @@ fn winhttp_get_bytes(
         {
             return Err(format!("WinHttpCrackUrl failed: {}", io::Error::last_os_error()));
         }
+        let mut request_path: Vec<u16> = path_buf[..comps.dwUrlPathLength as usize].to_vec();
+        request_path.extend_from_slice(&extra_buf[..comps.dwExtraInfoLength as usize]);
+        request_path.push(0);
 
         let ua = wide_null(&format!("FastDeck/{CURRENT_VERSION}"));
         let session = WinHttpOpen(
@@ -390,7 +397,7 @@ fn winhttp_get_bytes(
         let req = WinHttpOpenRequest(
             conn,
             method.as_ptr(),
-            path_buf.as_ptr(),
+            request_path.as_ptr(),
             null(),
             null(),
             null(),

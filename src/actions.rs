@@ -42,6 +42,7 @@ pub enum DeckEffect {
     GotoPage(usize),
     Brightness(BrightnessOp),
     Sleep,
+    ToggleDynamic,
 }
 
 pub fn execute_action(action: &ActionConfig) -> DeckEffect {
@@ -54,6 +55,7 @@ pub fn execute_action(action: &ActionConfig) -> DeckEffect {
         ActionConfig::GotoPage { page_index } => DeckEffect::GotoPage(*page_index),
         ActionConfig::Brightness { mode } => DeckEffect::Brightness(*mode),
         ActionConfig::Sleep => DeckEffect::Sleep,
+        ActionConfig::ToggleDynamic => DeckEffect::ToggleDynamic,
         ActionConfig::Hotkey { modifiers, key, vk } => {
             send_hotkey(modifiers, key.as_deref(), *vk);
             DeckEffect::None

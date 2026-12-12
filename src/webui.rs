@@ -202,7 +202,7 @@ fn render_preview_png(
     renderer: &mut Renderer,
     key_index: usize,
 ) -> Vec<u8> {
-    let (kc_opt, w, h) = {
+    let (kc_opt, default_icon_color, w, h) = {
         let guard = shared.lock().unwrap();
         let keys = if let Some(ref did) = guard.active_dynamic_id {
             guard.config.dynamic_page_ref(did).map(|d| d.keys.as_slice())
@@ -223,7 +223,13 @@ fn render_preview_png(
         let kc = keys
             .and_then(|ks| ks.iter().find(|k| k.index == key_index))
             .cloned();
-        (kc, guard.device.key_width.max(72), guard.device.key_height.max(72))
+        let default_icon_color = guard.config.default_icon_rgb();
+        (
+            kc,
+            default_icon_color,
+            guard.device.key_width.max(72),
+            guard.device.key_height.max(72),
+        )
     };
 
     match kc_opt {
@@ -231,8 +237,8 @@ fn render_preview_png(
             let bg = kc
                 .bg
                 .as_deref()
-                .map(|s| parse_hex_color(s, [31, 31, 35]))
-                .unwrap_or([31, 31, 35]);
+                .map(|s| parse_hex_color(s, [0, 0, 0]))
+                .unwrap_or([0, 0, 0]);
             match kc.widget {
                 Some(WidgetKind::Clock) => {
                     let (t, sub) = local_clock_strings();
@@ -262,16 +268,17 @@ fn render_preview_png(
                         kind,
                         kc.title.as_deref(),
                         bg,
+                        kc.resolved_icon_rgb(default_icon_color),
                         w,
                         h,
                     ))
                 }
                 Some(kind) => encode_png(renderer.liquid(kind.provider().unwrap(), kc.usage, w, h)),
-                None => renderer.render_tile_png(&kc.to_tile_spec(false), w, h),
+                None => renderer.render_tile_png(&kc.to_tile_spec(false, default_icon_color), w, h),
             }
         }
         None => {
-            let blank = image::RgbImage::from_pixel(w, h, image::Rgb([14, 16, 22]));
+            let blank = image::RgbImage::from_pixel(w, h, image::Rgb([0, 0, 0]));
             encode_png(blank)
         }
     }

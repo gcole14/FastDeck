@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod app_scan;
 mod config;
 mod discord;
 mod dynamic_render;
@@ -9,7 +10,9 @@ mod engine;
 mod gui;
 mod hid;
 mod lolmon;
+mod marketplace;
 mod netmon;
+mod profiles;
 mod protocol;
 mod render;
 mod sysmon;
@@ -64,6 +67,7 @@ fn main() {
             }
         }
         "gui" => cmd_gui(rest),
+        "ui-preview" => cmd_ui_preview(rest),
         "--minimized" | "--config" | "--no-tray" | "--no-web" | "--post-update" => {
             cmd_gui(&args[1..])
         }
@@ -77,6 +81,14 @@ fn main() {
                 cmd_daemon(rest);
             } else {
                 cmd_gui(rest);
+            }
+        }
+        "marketplace" => {
+            if rest.first().map(String::as_str) == Some("install") {
+                attach_parent_console_if_cli();
+                cmd_marketplace_install(&rest[1..]);
+            } else if let Err(e) = marketplace::run_window() {
+                win_dialogs::show_error("FastDeck Marketplace", &e);
             }
         }
         "probe" => {
@@ -126,6 +138,8 @@ fn print_help() {
                                                           Run headless background daemon (no GUI window)\n\
            probe                                          Probe USB HID descriptors & feature reports\n\
            import-elgato [--out <path>]                   Convert Elgato ProfilesV3 to fastdeck.toml\n\
+           marketplace                                    Browse the Elgato Marketplace and install items\n\
+           marketplace install <file>...                  Install .streamDeckIconPack/Profile/Plugin files\n\
            brightness <0-100>                             Set hardware LCD brightness\n\
            reset                                          Reset display to boot logo\n\
            bench [--write-hw]                             Benchmark render/HID latency & RAM usage\n"
@@ -169,6 +183,28 @@ fn make_shared_state(config_path: &PathBuf, cfg: &DeckConfig) -> Arc<Mutex<Share
         net_adapters: netmon::shared_snapshot().adapters,
         timers: HashMap::new(),
     }))
+}
+
+/// Opens the desktop UI for design review without the instance lock, USB
+/// engine, tray or web server, so it can run beside a live FastDeck. Reads a
+/// copy of the config (pass `--config`) and never touches the hardware.
+/// `FASTDECK_VIEW=decks|devices|plugins|settings` picks the first view.
+fn cmd_ui_preview(args: &[String]) {
+    let config_path = resolve_config_path(args);
+    let cfg = load_or_create_config(&config_path);
+    let running = Arc::new(AtomicBool::new(true));
+    let (tx, _rx) = mpsc::channel();
+    let shared = make_shared_state(&config_path, &cfg);
+    if let Err(e) = gui::run_desktop_app(
+        shared,
+        tx,
+        running,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(Mutex::new(None)),
+        false,
+    ) {
+        eprintln!("[fastdeck] Desktop GUI error: {e}");
+    }
 }
 
 fn cmd_gui(args: &[String]) {
@@ -417,6 +453,30 @@ fn cmd_import_elgato(args: &[String]) {
     }
 }
 
+fn cmd_marketplace_install(files: &[String]) {
+    if files.is_empty() {
+        eprintln!("Usage: fastdeck marketplace install <file>...");
+        std::process::exit(1);
+    }
+    let mut failed = false;
+    for file in files {
+        match marketplace::install_file(std::path::Path::new(file)) {
+            Ok(items) => {
+                for item in items {
+                    println!("Installed {} ({:?}) -> {}", item.name, item.kind, item.path.display());
+                }
+            }
+            Err(e) => {
+                eprintln!("{file}: {e}");
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        std::process::exit(1);
+    }
+}
+
 fn cmd_brightness(args: &[String]) {
     let pct: u8 = args
         .first()
@@ -470,11 +530,12 @@ fn cmd_bench(args: &[String]) {
     let startup_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let page = &cfg.pages[0];
+    let default_icon_color = cfg.default_icon_rgb();
     let t_cold = Instant::now();
     let mut payloads: Vec<(usize, Vec<u8>)> = Vec::with_capacity(spec.key_count());
     for i in 0..spec.key_count() {
         let bytes = if let Some(kc) = page.keys.iter().find(|k| k.index == i) {
-            renderer.render_tile_encoded(&kc.to_tile_spec(false), spec)
+            renderer.render_tile_encoded(&kc.to_tile_spec(false, default_icon_color), spec)
         } else {
             renderer.blank_encoded(spec)
         };
@@ -485,7 +546,7 @@ fn cmd_bench(args: &[String]) {
     let t_warm = Instant::now();
     for i in 0..spec.key_count() {
         let _ = if let Some(kc) = page.keys.iter().find(|k| k.index == i) {
-            renderer.render_tile_encoded(&kc.to_tile_spec(false), spec)
+            renderer.render_tile_encoded(&kc.to_tile_spec(false, default_icon_color), spec)
         } else {
             renderer.blank_encoded(spec)
         };

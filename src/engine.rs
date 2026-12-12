@@ -28,6 +28,7 @@ pub enum EngineCmd {
     UpdateConfig(DeckConfig),
     SetBrightness(u8),
     SetSleepTimeout(u32),
+    SetDefaultIconColor(Option<String>),
     ToggleSleep,
     SelectPage(usize),
     #[allow(dead_code)]
@@ -358,6 +359,16 @@ impl Engine {
                 self.last_mtime = std::fs::metadata(&self.config_path)
                     .and_then(|m| m.modified())
                     .ok();
+                self.sync_shared_state(true);
+            }
+            EngineCmd::SetDefaultIconColor(color) => {
+                self.config.icon_color = color;
+                let _ = self.config.save_toml(&self.config_path);
+                self.last_mtime = std::fs::metadata(&self.config_path)
+                    .and_then(|m| m.modified())
+                    .ok();
+                self.renderer.clear_caches();
+                self.render_all_keys();
                 self.sync_shared_state(true);
             }
             EngineCmd::ToggleSleep => {
@@ -698,6 +709,7 @@ impl Engine {
                         | DeckEffect::PrevPage
                         | DeckEffect::GotoPage(_)
                         | DeckEffect::Sleep
+                        | DeckEffect::ToggleDynamic
                 ) {
                     self.suppress_next_keyup = Some(idx);
                 }
@@ -797,7 +809,90 @@ impl Engine {
             DeckEffect::Sleep => {
                 self.toggle_sleep();
             }
+            DeckEffect::ToggleDynamic => {
+                self.toggle_dynamic_screen();
+            }
         }
+    }
+
+    fn toggle_dynamic_screen(&mut self) {
+        self.running_procs_cache = list_running_process_names();
+        self.last_proc_scan = Instant::now();
+
+        let fg = get_foreground_app();
+        let fg_exe_lower = fg.as_ref().map(|f| f.exe_name.to_ascii_lowercase());
+        let fg_title_lower = fg.as_ref().map(|f| f.window_title.to_ascii_lowercase());
+
+        let mut candidates = self.config.active_dynamic_candidates(
+            fg_exe_lower.as_deref(),
+            fg_title_lower.as_deref(),
+            &self.running_procs_cache,
+        );
+
+        // If no matched app is currently running, fall back to all enabled dynamic pages
+        if candidates.is_empty() {
+            let mut all: Vec<(i32, usize, String)> = self
+                .config
+                .dynamic_pages
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.enabled)
+                .map(|(i, d)| (d.priority, i, d.id.clone()))
+                .collect();
+            all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            candidates = all.into_iter().map(|(_, _, id)| id).collect();
+        }
+
+        if candidates.is_empty() {
+            return;
+        }
+
+        match self.active_dynamic_id.clone() {
+            None => {
+                // Re-enter the dynamic screen we left (if still active), otherwise top active dynamic page
+                let target = self
+                    .manual_dismissed_dynamic
+                    .as_ref()
+                    .filter(|d| candidates.iter().any(|c| c.eq_ignore_ascii_case(d)))
+                    .cloned()
+                    .unwrap_or_else(|| candidates[0].clone());
+                self.active_dynamic_id = Some(target);
+                self.manual_dismissed_dynamic = None;
+                self.dynamic_auto_active = false;
+            }
+            Some(cur) => {
+                if candidates.len() >= 2 {
+                    let next = if let Some(pos) =
+                        candidates.iter().position(|c| c.eq_ignore_ascii_case(&cur))
+                    {
+                        candidates[(pos + 1) % candidates.len()].clone()
+                    } else {
+                        candidates[0].clone()
+                    };
+                    let suppressed = self
+                        .detected_dynamic_id
+                        .as_ref()
+                        .filter(|det| !det.eq_ignore_ascii_case(&next))
+                        .cloned();
+                    self.active_dynamic_id = Some(next);
+                    self.manual_dismissed_dynamic = suppressed;
+                    self.dynamic_auto_active = false;
+                } else if cur.eq_ignore_ascii_case(&candidates[0]) {
+                    self.active_dynamic_id = None;
+                    self.manual_dismissed_dynamic = Some(cur);
+                    self.dynamic_auto_active = false;
+                } else {
+                    self.active_dynamic_id = Some(candidates[0].clone());
+                    self.manual_dismissed_dynamic = None;
+                    self.dynamic_auto_active = false;
+                }
+            }
+        }
+
+        if !self.sleeping {
+            self.render_all_keys();
+        }
+        self.sync_shared_state(true);
     }
 
     fn toggle_sleep(&mut self) {
@@ -901,10 +996,12 @@ impl Engine {
                 self.renderer.render_clock_encoded(&t, sub, bg, accent, spec)
             }
             Some(kind) if kind.is_discord() || kind.is_lol() => {
+                let default_icon_color = self.config.default_icon_rgb();
                 let image = crate::dynamic_render::render_dynamic_widget(
                     kind,
                     kc.title.as_deref(),
                     bg,
+                    kc.resolved_icon_rgb(default_icon_color),
                     spec.key_width,
                     spec.key_height,
                 );
@@ -917,7 +1014,7 @@ impl Engine {
                 crate::render::encode_for_device(image, spec)
             }
             None => {
-                let tile = kc.to_tile_spec(pressed);
+                let tile = kc.to_tile_spec(pressed, self.config.default_icon_rgb());
                 self.renderer.render_tile_encoded(&tile, spec)
             }
         }

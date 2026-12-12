@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::render::{TileSpec, TitleAlign, parse_hex_color};
 
+pub const DEFAULT_ICON_COLOR: [u8; 3] = [122, 228, 196];
+pub const DEFAULT_ICON_COLOR_HEX: &str = "#7AE4C4";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeckConfig {
     #[serde(default = "default_brightness")]
@@ -16,6 +19,8 @@ pub struct DeckConfig {
     pub web_port: u16,
     #[serde(default = "default_true")]
     pub dynamic_auto_switch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_color: Option<String>,
     #[serde(default)]
     pub pages: Vec<PageConfig>,
     #[serde(default)]
@@ -151,6 +156,8 @@ pub struct KeyConfig {
     pub image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_color: Option<String>,
     #[serde(default, skip_serializing_if = "crate::usage::is_default")]
     pub usage: crate::usage::UsageOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -387,6 +394,8 @@ pub enum ActionConfig {
     },
     /// Put Stream Deck display to sleep until next press
     Sleep,
+    /// Toggle between active dynamic screens (or return to an active dynamic screen from a regular page)
+    ToggleDynamic,
     /// Run multiple actions in sequence with optional delay_ms
     Multi {
         steps: Vec<MultiStep>,
@@ -426,12 +435,13 @@ fn default_true() -> bool {
 }
 
 impl KeyConfig {
-    pub fn to_tile_spec(&self, pressed: bool) -> TileSpec {
-        let default_icon = self.icon.clone().or_else(|| match &self.action {
+    pub fn resolved_icon_name(&self) -> Option<String> {
+        self.icon.clone().or_else(|| match &self.action {
             ActionConfig::Back => Some("back".into()),
             ActionConfig::Folder { .. } => Some("folder".into()),
             ActionConfig::NextPage => Some("next_page".into()),
             ActionConfig::PrevPage => Some("prev_page".into()),
+            ActionConfig::GotoPage { .. } => Some("apps".into()),
             ActionConfig::Media { command } => Some(
                 match command {
                     MediaCommand::Mute => "mute",
@@ -444,23 +454,36 @@ impl KeyConfig {
             ),
             ActionConfig::Brightness { .. } => Some("brightness".into()),
             ActionConfig::Sleep => Some("sleep".into()),
+            ActionConfig::ToggleDynamic => Some("bolt".into()),
             ActionConfig::Url { .. } => Some("web".into()),
             ActionConfig::Shell { .. } => Some("terminal".into()),
             ActionConfig::Hotkey { .. } => Some("hotkey".into()),
             ActionConfig::Text { .. } => Some("text".into()),
             ActionConfig::Open { .. } => Some("open".into()),
             _ => None,
-        });
+        })
+    }
+
+    pub fn resolved_icon_rgb(&self, default_icon_color: [u8; 3]) -> [u8; 3] {
+        self.icon_color
+            .as_deref()
+            .map(|s| parse_hex_color(s, default_icon_color))
+            .unwrap_or(default_icon_color)
+    }
+
+    pub fn to_tile_spec(&self, pressed: bool, default_icon_color: [u8; 3]) -> TileSpec {
+        let default_icon = self.resolved_icon_name();
+        let icon_color = self.resolved_icon_rgb(default_icon_color);
 
         let bg = self
             .bg
             .as_deref()
-            .map(|s| parse_hex_color(s, [31, 31, 35]))
+            .map(|s| parse_hex_color(s, [0, 0, 0]))
             .unwrap_or_else(|| {
                 if self.image.is_some() {
                     [0, 0, 0]
                 } else {
-                    [31, 31, 35]
+                    [0, 0, 0]
                 }
             });
 
@@ -492,6 +515,7 @@ impl KeyConfig {
             image_path: self.image.clone(),
             app_icon_path,
             icon: default_icon,
+            icon_color,
             title: self.title.clone(),
             title_color,
             title_align,
@@ -510,6 +534,13 @@ pub enum PageTarget {
 }
 
 impl DeckConfig {
+    pub fn default_icon_rgb(&self) -> [u8; 3] {
+        self.icon_color
+            .as_deref()
+            .map(|s| parse_hex_color(s, DEFAULT_ICON_COLOR))
+            .unwrap_or(DEFAULT_ICON_COLOR)
+    }
+
     #[allow(dead_code)]
     pub fn page_mut(&mut self, target: &PageTarget) -> Option<&mut PageConfig> {
         match target {
@@ -571,6 +602,40 @@ impl DeckConfig {
                 .dynamic_page_mut(did)
                 .map(|d| &mut d.keys),
         }
+    }
+
+    /// Returns all enabled dynamic pages that match the current foreground window or running processes,
+    /// ordered by priority (highest first). If `include_running_for_all` is true, any enabled dynamic page
+    /// whose `match_processes` is currently running is included even if its auto-switch mode is `Foreground`.
+    pub fn active_dynamic_candidates(
+        &self,
+        fg_exe_lower: Option<&str>,
+        fg_title_lower: Option<&str>,
+        running_lower: &[String],
+    ) -> Vec<String> {
+        let mut matched: Vec<(i32, usize, String)> = self
+            .dynamic_pages
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| {
+                if !d.enabled {
+                    return false;
+                }
+                if d.matches(fg_exe_lower, fg_title_lower, running_lower) {
+                    return true;
+                }
+                // Also include foreground-mode dynamic pages whose app is currently running
+                d.match_processes.iter().any(|p| {
+                    let needle = p.trim().to_ascii_lowercase();
+                    !needle.is_empty() && running_lower.iter().any(|r| r == &needle)
+                })
+            })
+            .map(|(i, d)| (d.priority, i, d.id.clone()))
+            .collect();
+
+        // Sort highest priority first, preserving config order on ties
+        matched.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        matched.into_iter().map(|(_, _, id)| id).collect()
     }
 
     /// Finds the highest-priority enabled Dynamic Page matching the current foreground/running apps.
@@ -739,8 +804,31 @@ impl DeckConfig {
 
     pub fn load_toml(path: &Path) -> io::Result<Self> {
         let text = fs::read_to_string(path)?;
-        toml::from_str(&text)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("TOML parse error: {e}")))
+        let mut cfg: Self = toml::from_str(&text)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("TOML parse error: {e}")))?;
+        cfg.migrate_legacy_backgrounds();
+        Ok(cfg)
+    }
+
+    /// Older builds defaulted key backgrounds to `#1f1f23` and live widgets to `#0e1016`.
+    /// Both defaults are now pure black, so convert any key still using them.
+    fn migrate_legacy_backgrounds(&mut self) {
+        let fix = |keys: &mut Vec<KeyConfig>| {
+            for kc in keys.iter_mut() {
+                if let Some(bg) = kc.bg.as_deref() {
+                    let bg = bg.trim().to_ascii_lowercase();
+                    if bg == "#1f1f23" || bg == "#0e1016" {
+                        kc.bg = Some("#000000".into());
+                    }
+                }
+            }
+        };
+        for p in self.pages.iter_mut().chain(self.folders.iter_mut()) {
+            fix(&mut p.keys);
+        }
+        for p in self.dynamic_pages.iter_mut() {
+            fix(&mut p.keys);
+        }
     }
 
     pub fn save_toml(&self, path: &Path) -> io::Result<()> {
@@ -765,9 +853,10 @@ impl DeckConfig {
             title_color: Some("#ffffff".into()),
             title_align: Some("bottom".into()),
             font_size: Some(13.0),
-            bg: Some("#1f1f23".into()),
+            bg: Some("#000000".into()),
             image: None,
             icon: Some(icon.into()),
+            icon_color: None,
             usage: Default::default(),
             gpu: None,
             net: Default::default(),
@@ -782,6 +871,7 @@ impl DeckConfig {
             sleep_timeout_secs: 0,
             web_port: 47321,
             dynamic_auto_switch: true,
+            icon_color: None,
             pages: vec![
                 PageConfig {
                     id: "home".into(),
@@ -931,6 +1021,7 @@ fn make_dynamic_key(
         bg: Some(bg.into()),
         image: None,
         icon: icon.map(|s| s.to_string()),
+        icon_color: None,
         usage: Default::default(),
         gpu: None,
         net: Default::default(),
@@ -957,7 +1048,7 @@ pub fn preset_discord_dynamic_page() -> DynamicPageConfig {
             make_dynamic_key(
                 0,
                 Some("Home"),
-                "#0e1016",
+                "#000000",
                 Some("discord_home"),
                 None,
                 ActionConfig::Back,
@@ -965,7 +1056,7 @@ pub fn preset_discord_dynamic_page() -> DynamicPageConfig {
             make_dynamic_key(
                 1,
                 Some("Mute"),
-                "#0e1016",
+                "#000000",
                 None,
                 Some(WidgetKind::DiscordMute),
                 ActionConfig::Hotkey {
@@ -977,7 +1068,7 @@ pub fn preset_discord_dynamic_page() -> DynamicPageConfig {
             make_dynamic_key(
                 2,
                 Some("Deafen"),
-                "#0e1016",
+                "#000000",
                 None,
                 Some(WidgetKind::DiscordDeafen),
                 ActionConfig::Hotkey {
@@ -989,7 +1080,7 @@ pub fn preset_discord_dynamic_page() -> DynamicPageConfig {
             make_dynamic_key(
                 3,
                 Some("Share"),
-                "#0e1016",
+                "#000000",
                 None,
                 Some(WidgetKind::DiscordScreenShare),
                 ActionConfig::Hotkey {
@@ -1001,7 +1092,7 @@ pub fn preset_discord_dynamic_page() -> DynamicPageConfig {
             make_dynamic_key(
                 4,
                 Some("Leave"),
-                "#0e1016",
+                "#000000",
                 None,
                 Some(WidgetKind::DiscordLeaveCall),
                 ActionConfig::Hotkey {
@@ -1013,7 +1104,7 @@ pub fn preset_discord_dynamic_page() -> DynamicPageConfig {
             make_dynamic_key(
                 5,
                 Some("Voice"),
-                "#0e1016",
+                "#000000",
                 None,
                 Some(WidgetKind::DiscordStatus),
                 ActionConfig::None,
@@ -1021,7 +1112,7 @@ pub fn preset_discord_dynamic_page() -> DynamicPageConfig {
             make_dynamic_key(
                 6,
                 Some("Soundboard"),
-                "#0e1016",
+                "#000000",
                 None,
                 Some(WidgetKind::DiscordSoundboard),
                 ActionConfig::Hotkey {
@@ -1033,7 +1124,7 @@ pub fn preset_discord_dynamic_page() -> DynamicPageConfig {
             make_dynamic_key(
                 7,
                 Some("Settings"),
-                "#0e1016",
+                "#000000",
                 Some("discord_settings"),
                 None,
                 ActionConfig::Hotkey {
@@ -1075,7 +1166,7 @@ pub fn preset_discord_dynamic_page() -> DynamicPageConfig {
             make_dynamic_key(
                 14,
                 Some("Clock"),
-                "#0e1016",
+                "#000000",
                 Some("clock"),
                 Some(WidgetKind::Clock),
                 ActionConfig::None,
@@ -1100,7 +1191,7 @@ pub fn preset_league_dynamic_page() -> DynamicPageConfig {
         keys.push(make_dynamic_key(
             slot,
             None,
-            "#0e1016",
+            "#000000",
             None,
             Some(widget),
             ActionConfig::None,
@@ -1120,7 +1211,7 @@ pub fn preset_league_dynamic_page() -> DynamicPageConfig {
         keys.push(make_dynamic_key(
             5 + slot,
             None,
-            "#0e1016",
+            "#000000",
             None,
             Some(widget),
             ActionConfig::None,
@@ -1130,7 +1221,7 @@ pub fn preset_league_dynamic_page() -> DynamicPageConfig {
     keys.push(make_dynamic_key(
         10,
         None,
-        "#0e1016",
+        "#000000",
         None,
         Some(WidgetKind::LolObjectives),
         ActionConfig::None,
@@ -1138,7 +1229,7 @@ pub fn preset_league_dynamic_page() -> DynamicPageConfig {
     keys.push(make_dynamic_key(
         11,
         None,
-        "#0e1016",
+        "#000000",
         None,
         Some(WidgetKind::LolNexus),
         ActionConfig::None,
@@ -1146,7 +1237,7 @@ pub fn preset_league_dynamic_page() -> DynamicPageConfig {
     keys.push(make_dynamic_key(
         12,
         None,
-        "#0e1016",
+        "#000000",
         None,
         Some(WidgetKind::LolInhibitors),
         ActionConfig::None,
@@ -1154,7 +1245,7 @@ pub fn preset_league_dynamic_page() -> DynamicPageConfig {
     keys.push(make_dynamic_key(
         13,
         None,
-        "#0e1016",
+        "#000000",
         None,
         Some(WidgetKind::LolCs),
         ActionConfig::None,
@@ -1162,7 +1253,7 @@ pub fn preset_league_dynamic_page() -> DynamicPageConfig {
     keys.push(make_dynamic_key(
         14,
         None,
-        "#0e1016",
+        "#000000",
         None,
         Some(WidgetKind::LolGold),
         ActionConfig::None,
@@ -1282,6 +1373,10 @@ name = "Home"
             .find_matching_dynamic_page(Some("discord.exe"), Some("discord"), &running)
             .expect("should match League");
         assert_eq!(m2.id, "dynamic-league");
+
+        // Active dynamic candidates returns both League and Discord ordered by priority
+        let cands = cfg.active_dynamic_candidates(Some("notepad.exe"), None, &running);
+        assert_eq!(cands, vec!["dynamic-league", "dynamic-discord"]);
 
         // Unmatched foreground + no running League returns None
         assert!(

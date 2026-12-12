@@ -18,6 +18,7 @@ pub struct TileSpec {
     pub image_path: Option<String>,
     pub app_icon_path: Option<String>,
     pub icon: Option<String>,
+    pub icon_color: [u8; 3],
     pub title: Option<String>,
     pub title_color: [u8; 3],
     pub title_align: TitleAlign,
@@ -46,10 +47,11 @@ impl TitleAlign {
 impl Default for TileSpec {
     fn default() -> Self {
         Self {
-            bg: [31, 31, 35],
+            bg: [0, 0, 0],
             image_path: None,
             app_icon_path: None,
             icon: None,
+            icon_color: [122, 228, 196],
             title: None,
             title_color: [255, 255, 255],
             title_align: TitleAlign::Bottom,
@@ -159,10 +161,10 @@ impl Renderer {
             }
         }
 
-        // 3. Fallback to bundled Discord PNG icon or built-in procedural vector icon
+        // 3. Fallback to bundled PNG icon (tinted to tile.icon_color) or built-in procedural vector icon
         if !drew_visual {
             if let Some(ref icon_name) = tile.icon {
-                if let Some(bundled) = crate::dynamic_render::bundled_discord_icon(icon_name) {
+                if let Some(bundled) = crate::dynamic_render::bundled_icon(icon_name) {
                     let has_title = tile
                         .title
                         .as_deref()
@@ -173,7 +175,8 @@ impl Renderer {
                     } else {
                         ((w.min(h) as f32) * 0.78).round().max(28.0) as u32
                     };
-                    let resized = DynamicImage::ImageRgba8(bundled.clone())
+                    let tinted = crate::dynamic_render::tint_bundled_icon(bundled, tile.icon_color);
+                    let resized = DynamicImage::ImageRgba8(tinted)
                         .resize(target_side, target_side, FilterType::Lanczos3)
                         .to_rgba8();
                     let ox = w.saturating_sub(resized.width()) / 2;
@@ -184,7 +187,7 @@ impl Renderer {
                     };
                     alpha_blit_at(&mut canvas, &resized, ox, oy);
                 } else {
-                    draw_builtin_icon(&mut canvas, icon_name, tile.title.is_some());
+                    draw_builtin_icon(&mut canvas, icon_name, tile.title.is_some(), tile.icon_color);
                 }
             }
         }
@@ -483,7 +486,15 @@ impl Renderer {
     }
 }
 
+pub(crate) const ALLO_REGULAR: &[u8] = include_bytes!("../assets/fonts/AlloClean-Regular.ttf");
+pub(crate) const ALLO_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/AlloClean-SemiBold.ttf");
+pub(crate) const ALLO_BOLD: &[u8] = include_bytes!("../assets/fonts/AlloClean-Bold.ttf");
+
+/// Bold face for key titles and widgets: bundled Allo Clean Bold, falling back to system fonts.
 pub(crate) fn load_system_font() -> Option<FontVec> {
+    if let Ok(font) = FontVec::try_from_vec(ALLO_BOLD.to_vec()) {
+        return Some(font);
+    }
     let candidates = [
         r"C:\Windows\Fonts\segoeuib.ttf",
         r"C:\Windows\Fonts\segoeui.ttf",
@@ -676,13 +687,13 @@ fn draw_circle(canvas: &mut RgbImage, cx: i32, cy: i32, radius: i32, c: [u8; 3],
     }
 }
 
-fn draw_builtin_icon(canvas: &mut RgbImage, name: &str, has_title: bool) {
+fn draw_builtin_icon(canvas: &mut RgbImage, name: &str, has_title: bool, color: [u8; 3]) {
     let w = canvas.width() as i32;
     let h = canvas.height() as i32;
     let cx = w / 2;
     let cy = if has_title { (h * 39) / 100 } else { h / 2 };
-    let white = [236, 240, 245];
-    let mint = [122, 228, 196];
+    let white = color;
+    let mint = color;
 
     match name {
         "back" => {
@@ -720,7 +731,7 @@ fn draw_builtin_icon(canvas: &mut RgbImage, name: &str, has_title: bool) {
         }
         "audio" | "headphones" => {
             draw_circle(canvas, cx, cy - 1, 12, white, false);
-            fill_rect(canvas, cx - 14, cy + 2, cx + 15, cy + 15, *canvas.get_pixel(0, 0).0.as_slice().first().map(|_| &canvas.get_pixel(0, 0).0).unwrap_or(&[31, 31, 35]));
+            fill_rect(canvas, cx - 14, cy + 2, cx + 15, cy + 15, *canvas.get_pixel(0, 0).0.as_slice().first().map(|_| &canvas.get_pixel(0, 0).0).unwrap_or(&[0, 0, 0]));
             fill_rect(canvas, cx - 14, cy + 1, cx - 9, cy + 11, white);
             fill_rect(canvas, cx + 10, cy + 1, cx + 15, cy + 11, white);
         }

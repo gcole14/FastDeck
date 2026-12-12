@@ -11,7 +11,7 @@
     --surface: #15171a;
     --bezel: #141619;
     --input: #1a1c20;
-    --tile: #1f1f23;
+    --tile: #000000;
     --tile-empty: #1b1c20;
     --hover: #24272d;
     --border: #23262c;
@@ -286,6 +286,15 @@
   <button class="icon-btn" title="Refresh all keys on Stream Deck" onclick="forceRefresh()">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
   </button>
+  <div class="vdiv"></div>
+  <div class="bright-wrap" title="Default color for all bundled &amp; built-in icons">
+    <span style="font-size:12px;color:var(--text-sec)">Icons</span>
+    <div class="color-box" style="flex:0 0 auto;padding:2px 6px">
+      <input id="globalIconColor" type="color" value="#7ae4c4" onchange="setGlobalIconColor(this.value)">
+      <input id="globalIconHex" type="text" value="#7AE4C4" style="width:58px" onchange="setGlobalIconColorHex(this.value)">
+    </div>
+    <button id="globalIconReset" class="icon-btn" style="display:none;width:24px;height:24px;font-size:11px" title="Reset default icon color to Mint (#7AE4C4)" onclick="resetGlobalIconColor()">✕</button>
+  </div>
 </header>
 
 <div class="workspace">
@@ -386,10 +395,29 @@
           <select id="fIcon" class="ctrl" style="flex:1">
             <option value="">Auto</option>
             <option value="folder">Folder</option>
+            <option value="terminal">Terminal</option>
+            <option value="link">Link</option>
+            <option value="apps">Apps / Grid</option>
+            <option value="home">Home</option>
+            <option value="lock">Lock</option>
+            <option value="close">Close / X</option>
+            <option value="web">Web / Globe</option>
+            <option value="settings">Settings</option>
+            <option value="refresh">Refresh</option>
+            <option value="bookmark">Bookmark</option>
+            <option value="arrow_up">Arrow Up</option>
+            <option value="arrow_down">Arrow Down</option>
+            <option value="arrow_left">Arrow Left</option>
+            <option value="arrow_right">Arrow Right</option>
+            <option value="windows">Windows</option>
+            <option value="apple">Apple</option>
+            <option value="linux">Linux</option>
+            <option value="sleep">Sleep</option>
+            <option value="mic">Mic</option>
+            <option value="mute">Muted Mic</option>
+            <option value="audio">Headphones / Audio</option>
+            <option value="desktop">Desktop / Screen</option>
             <option value="screenshot">Screenshot</option>
-            <option value="desktop">Desktop</option>
-            <option value="audio">Audio</option>
-            <option value="mute">Mute</option>
             <option value="vol_down">Volume down</option>
             <option value="vol_up">Volume up</option>
             <option value="play_pause">Play/Pause</option>
@@ -402,11 +430,8 @@
             <option value="back">Back</option>
             <option value="hotkey">Hotkey</option>
             <option value="open">Open app</option>
-            <option value="web">Web</option>
-            <option value="terminal">Terminal</option>
             <option value="text">Text</option>
             <option value="brightness">Brightness</option>
-            <option value="sleep">Sleep</option>
           </select>
           <button class="btn-outline" style="padding:7px;width:32px;height:32px" title="Toggle custom image path" onclick="toggleImageInput()">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -423,14 +448,26 @@
         <label>Background</label>
         <div class="color-pair">
           <div class="color-box">
-            <input id="fBg" type="color" value="#1f1f23" oninput="syncHex('fBg','fBgHex')">
-            <input id="fBgHex" type="text" value="#1F1F23" oninput="syncColor('fBgHex','fBg')">
+            <input id="fBg" type="color" value="#000000" oninput="syncHex('fBg','fBgHex')">
+            <input id="fBgHex" type="text" value="#000000" oninput="syncColor('fBgHex','fBg')">
           </div>
           <span style="font-size:12px;color:var(--text-sec)">Text</span>
           <div class="color-box">
             <input id="fTxt" type="color" value="#ffffff" oninput="syncHex('fTxt','fTxtHex')">
             <input id="fTxtHex" type="text" value="#FFFFFF" oninput="syncColor('fTxtHex','fTxt')">
           </div>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <label>Icon color</label>
+        <div class="color-pair">
+          <div class="color-box" style="flex:0 0 auto">
+            <input id="fIconCol" type="color" value="#7ae4c4" oninput="onKeyIconColorPick()">
+            <input id="fIconColHex" type="text" value="#7AE4C4" oninput="onKeyIconColorHex()">
+          </div>
+          <button id="fIconColReset" class="btn-outline" style="padding:4px 8px;font-size:11px;display:none" onclick="resetKeyIconColor()">Reset</button>
+          <span id="fIconColDefault" style="font-size:11.5px;color:var(--muted)">Default</span>
         </div>
       </div>
 
@@ -598,6 +635,74 @@ let selectedIdx = 0;
 let tileBust = Date.now();
 let currentAlign = 'bottom';
 let dragSrc = null;
+let keyIconColorOverride = null;
+
+const BUNDLED_PNG_ICONS = new Set([
+  'terminal', 'cmd', 'folder', 'link', 'apps', 'grid', 'home', 'discord_home',
+  'lock', 'close', 'x', 'web', 'windows', 'apple', 'linux',
+  'arrow_up', 'arrow_down', 'arrow_left', 'back', 'prev_page', 'arrow_right', 'next_page',
+  'refresh', 'bookmark', 'settings', 'discord_settings', 'sleep',
+  'mic', 'discord_mic', 'mute', 'discord_muted', 'audio', 'headphones', 'discord_deafen',
+  'desktop', 'discord_share', 'discord_soundboard', 'discord_leave'
+]);
+
+function getDefaultIconColor() {
+  return (state && state.config && state.config.icon_color) || '#7ae4c4';
+}
+
+function normalizeHex(v) {
+  const s = (v || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : null;
+}
+
+async function setGlobalIconColor(hex) {
+  const clean = normalizeHex(hex);
+  if (!clean || !state) return;
+  document.getElementById('globalIconColor').value = clean;
+  document.getElementById('globalIconHex').value = clean.toUpperCase();
+  state.config.icon_color = clean === '#7ae4c4' ? null : clean;
+  await pushConfig(`Updated default icon color to ${clean.toUpperCase()}`);
+}
+
+async function setGlobalIconColorHex(val) {
+  const clean = normalizeHex(val.startsWith('#') ? val : '#' + val);
+  if (clean) await setGlobalIconColor(clean);
+}
+
+async function resetGlobalIconColor() {
+  if (!state) return;
+  state.config.icon_color = null;
+  await pushConfig('Reset default icon color to Mint');
+}
+
+function syncKeyIconColorUi() {
+  const eff = keyIconColorOverride || getDefaultIconColor();
+  document.getElementById('fIconCol').value = eff;
+  document.getElementById('fIconColHex').value = eff.toUpperCase();
+  document.getElementById('fIconColReset').style.display = keyIconColorOverride ? 'inline-flex' : 'none';
+  document.getElementById('fIconColDefault').style.display = keyIconColorOverride ? 'none' : 'inline';
+}
+
+function onKeyIconColorPick() {
+  keyIconColorOverride = document.getElementById('fIconCol').value.toLowerCase();
+  syncKeyIconColorUi();
+}
+
+function onKeyIconColorHex() {
+  const raw = document.getElementById('fIconColHex').value.trim();
+  const clean = normalizeHex(raw.startsWith('#') ? raw : '#' + raw);
+  if (clean) {
+    keyIconColorOverride = clean;
+    document.getElementById('fIconCol').value = clean;
+    document.getElementById('fIconColReset').style.display = 'inline-flex';
+    document.getElementById('fIconColDefault').style.display = 'none';
+  }
+}
+
+function resetKeyIconColor() {
+  keyIconColorOverride = null;
+  syncKeyIconColorUi();
+}
 
 function setRangeFill(el) {
   const pct = ((el.value - el.min) / (el.max - el.min)) * 100;
@@ -748,6 +853,12 @@ function renderAll() {
   document.getElementById('deleteCurrentBtn').style.display =
     (inFolder || state.config.pages.length > 1) ? 'flex' : 'none';
 
+  // Global default icon color
+  const gIcon = getDefaultIconColor();
+  document.getElementById('globalIconColor').value = gIcon;
+  document.getElementById('globalIconHex').value = gIcon.toUpperCase();
+  document.getElementById('globalIconReset').style.display = (gIcon.toLowerCase() !== '#7ae4c4') ? 'inline-flex' : 'none';
+
   // Deck grid
   const cols = d.cols || 5;
   const rows = d.rows || 3;
@@ -761,16 +872,19 @@ function renderAll() {
     btn.className = 'key-btn' + (kc ? '' : ' empty') + (i === selectedIdx ? ' selected' : '');
     btn.draggable = true;
     if (kc) {
-      btn.style.background = kc.bg || '#1f1f23';
+      btn.style.background = kc.bg || '#000000';
       const hasAutoAppIcon = !kc.icon && kc.action && kc.action.type === 'open' && kc.action.path;
-      if (kc.image || kc.widget || hasAutoAppIcon) {
+      const resolvedIc = kc.icon || resolveKeyIcon(kc);
+      const hasBundledPng = !hasAutoAppIcon && resolvedIc && BUNDLED_PNG_ICONS.has(resolvedIc);
+      if (kc.image || kc.widget || hasAutoAppIcon || hasBundledPng) {
         btn.innerHTML = `<img src="/api/tile/${i}?t=${tileBust}" alt="Key ${i}">`;
         if (['codex', 'claude', 'antigravity', 'cpu', 'gpu', 'ram', 'ping', 'download', 'upload'].includes(kc.widget)) {
           btn.firstElementChild.dataset.usageKey = i;
         }
       } else {
         const icKey = resolveKeyIcon(kc);
-        const icHtml = icKey ? `<span class="key-svg">${SVGS[icKey]}</span>` : '';
+        const icCol = kc.icon_color || gIcon;
+        const icHtml = icKey && SVGS[icKey] ? `<span class="key-svg" style="color:${icCol}">${SVGS[icKey]}</span>` : '';
         const lbl = kc.title ? `<span class="key-lbl" style="color:${kc.title_color || '#fff'}">${kc.title.replace(/\n/g,' ')}</span>` : '';
         btn.innerHTML = icHtml + lbl;
       }
@@ -859,12 +973,14 @@ function loadInspector() {
   const page = getActivePage();
   const kc = page ? page.keys.find(k => k.index === selectedIdx) : null;
   document.getElementById('fTitle').value = kc && kc.title ? kc.title.replace(/\n/g, '\\n') : '';
-  const bg = (kc && kc.bg) || '#1f1f23';
+  const bg = (kc && kc.bg) || '#000000';
   const tc = (kc && kc.title_color) || '#ffffff';
   document.getElementById('fBg').value = bg;
   document.getElementById('fBgHex').value = bg.toUpperCase();
   document.getElementById('fTxt').value = tc;
   document.getElementById('fTxtHex').value = tc.toUpperCase();
+  keyIconColorOverride = (kc && kc.icon_color) || null;
+  syncKeyIconColorUi();
   setAlign((kc && kc.title_align) || 'bottom');
   const fs = document.getElementById('fFontSize');
   fs.value = (kc && kc.font_size) || 13;
@@ -977,6 +1093,7 @@ async function saveKey() {
       icon_scale: Math.min(1.6, Math.max(0.5, (parseFloat(document.getElementById('usageIconScale').value) || 100) / 100))
     },
     icon: document.getElementById('fIcon').value || null,
+    icon_color: keyIconColorOverride || null,
     image: document.getElementById('fImage').value.trim() || null,
     action: buildActionFromForm()
   };
@@ -1029,7 +1146,7 @@ async function moveKeyToContainer(srcIdx, dstPage, dstName) {
 async function applyPreset(id) {
   const page = getActivePage();
   if (!page) return;
-  const base = { index: selectedIdx, bg: '#1f1f23', title_color: '#ffffff', title_align: 'bottom', font_size: 12.5, image: null, widget: null, action: { type: 'none' } };
+  const base = { index: selectedIdx, bg: '#000000', title_color: '#ffffff', title_align: 'bottom', font_size: 12.5, image: null, widget: null, action: { type: 'none' } };
   const map = {
     clock: { ...base, title: 'Clock', icon: 'clock', widget: 'clock' },
     cpu: { ...base, widget: 'cpu' },
@@ -1071,7 +1188,7 @@ async function addFolder() {
   const id = `folder-${clean.toLowerCase().replace(/[^a-z0-9]+/g,'-')}-${(state.config.folders||[]).length + 1}`;
   state.config.folders.push({
     id, name: clean,
-    keys: [{ index: 0, title: 'Back', icon: 'back', bg: '#1f1f23', title_color: '#ffffff', title_align: 'bottom', font_size: 12.5, action: { type: 'back' } }]
+    keys: [{ index: 0, title: 'Back', icon: 'back', bg: '#000000', title_color: '#ffffff', title_align: 'bottom', font_size: 12.5, action: { type: 'back' } }]
   });
   await pushConfig(`Created folder '${clean}'`);
 }

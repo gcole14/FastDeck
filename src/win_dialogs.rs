@@ -279,6 +279,28 @@ pub fn pick_image_file() -> Option<String> {
     )
 }
 
+pub fn pick_package_file() -> Option<String> {
+    pick_file(
+        "Install Stream Deck Package",
+        &[
+            (
+                "Stream Deck packages (*.streamDeckIconPack, *.streamDeckProfile, *.streamDeckPlugin, *.zip)",
+                "*.streamDeckIconPack;*.streamDeckProfile;*.streamDeckPlugin;*.streamDeckAudio;*.zip",
+            ),
+            ("All Files (*.*)", "*.*"),
+        ],
+    )
+}
+
+pub fn show_error(title: &str, message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let title = wide_null(title);
+    let message = wide_null(message);
+    unsafe {
+        MessageBoxW(null_mut(), message.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+    }
+}
+
 pub fn pick_app_file() -> Option<String> {
     pick_file(
         "Select Application or File to Open",
@@ -938,4 +960,67 @@ mod tests {
             }
         }
     }
+}
+
+/// Native "Save as" dialog. `default_name` pre-fills the file name and `default_ext`
+/// (no dot) is appended when the user omits an extension.
+pub fn pick_save_file(
+    title: &str,
+    filter_pairs: &[(&str, &str)],
+    default_name: &str,
+    default_ext: &str,
+) -> Option<String> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{GetSaveFileNameW, OFN_OVERWRITEPROMPT};
+
+    let mut filter_wide: Vec<u16> = Vec::new();
+    for (label, pat) in filter_pairs {
+        filter_wide.extend(OsStr::new(label).encode_wide());
+        filter_wide.push(0);
+        filter_wide.extend(OsStr::new(pat).encode_wide());
+        filter_wide.push(0);
+    }
+    filter_wide.push(0);
+
+    let title_wide = wide_null(title);
+    let ext_wide = wide_null(default_ext);
+    let mut file_buf = vec![0u16; 4096];
+    for (i, c) in OsStr::new(default_name).encode_wide().take(file_buf.len() - 1).enumerate() {
+        file_buf[i] = c;
+    }
+
+    unsafe {
+        let mut ofn: OPENFILENAMEW = zeroed();
+        ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+        ofn.lpstrFilter = filter_wide.as_ptr();
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.lpstrTitle = title_wide.as_ptr();
+        ofn.lpstrDefExt = ext_wide.as_ptr();
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+        if GetSaveFileNameW(&mut ofn) != 0 {
+            let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+            let s = OsString::from_wide(&file_buf[..len]).to_string_lossy().into_owned();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+pub fn pick_profile_file() -> Option<String> {
+    pick_file(
+        "Import FastDeck Profile",
+        &[("FastDeck profiles (*.fdprofile)", "*.fdprofile"), ("All Files (*.*)", "*.*")],
+    )
+}
+
+pub fn pick_profile_save_path(default_name: &str) -> Option<String> {
+    pick_save_file(
+        "Export FastDeck Profile",
+        &[("FastDeck profiles (*.fdprofile)", "*.fdprofile")],
+        default_name,
+        "fdprofile",
+    )
 }

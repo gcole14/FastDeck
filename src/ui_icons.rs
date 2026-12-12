@@ -1,38 +1,63 @@
 use eframe::egui::{self, Color32, CornerRadius, Painter, Rect, Response, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use std::f32::consts::TAU;
 
-/// Design tokens matching the FastDeck dark charcoal + mint aesthetic.
+/// Name of the semibold font family registered in `gui::configure_fonts`.
+pub const SEMIBOLD: &str = "semibold";
+
+/// Semibold `FontId` at `size` (headings, nav labels, buttons).
+pub fn semibold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(SEMIBOLD.into()))
+}
+
+/// Semibold rich text helper: `bold_text("Settings", 28.0)`.
+pub fn bold_text(text: impl Into<String>, size: f32) -> egui::RichText {
+    egui::RichText::new(text).font(semibold(size)).color(Theme::TEXT_PRIMARY)
+}
+
+/// Design tokens for the FastDeck light lavender + violet aesthetic.
+///
+/// The app chrome is light; the deck hardware preview keeps its own dark
+/// tokens (`DECK_*`) so the device looks like the physical unit.
 pub struct Theme;
 
 impl Theme {
-    pub const BG_WINDOW: Color32 = Color32::from_rgb(18, 20, 22);       // #121416
-    pub const BG_SURFACE: Color32 = Color32::from_rgb(21, 23, 26);      // #15171A (top/side/inspector/bottom)
-    pub const BG_BEZEL: Color32 = Color32::from_rgb(20, 22, 25);        // #141619 (deck outer frame)
-    pub const BG_INPUT: Color32 = Color32::from_rgb(26, 28, 32);        // #1A1C20
-    pub const BG_TILE_EMPTY: Color32 = Color32::from_rgb(27, 28, 32);   // #1B1C20
-    pub const BG_HOVER: Color32 = Color32::from_rgb(36, 39, 45);        // #24272D
-    pub const BG_CHIP: Color32 = Color32::from_rgb(28, 30, 35);         // #1C1E23
-    pub const BG_CHIP_HOVER: Color32 = Color32::from_rgb(38, 41, 48);   // #262930
+    // App chrome
+    pub const BG_WINDOW: Color32 = Color32::from_rgb(248, 247, 252);     // #F8F7FC main content
+    pub const BG_SIDEBAR: Color32 = Color32::from_rgb(243, 242, 248);    // #F3F2F8 left nav
+    pub const BG_SURFACE: Color32 = Color32::from_rgb(255, 255, 255);    // #FFFFFF cards / panels
+    pub const BG_INPUT: Color32 = Color32::from_rgb(255, 255, 255);      // #FFFFFF inputs
+    pub const BG_HOVER: Color32 = Color32::from_rgb(240, 238, 247);      // #F0EEF7
+    pub const BG_CHIP: Color32 = Color32::from_rgb(244, 243, 249);       // #F4F3F9 secondary buttons
+    pub const BG_CHIP_HOVER: Color32 = Color32::from_rgb(234, 232, 243); // #EAE8F3
 
-    pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(35, 38, 44);   // #23262C
-    pub const BORDER_CONTROL: Color32 = Color32::from_rgb(45, 49, 56);  // #2D3138
-    pub const BORDER_HOVER: Color32 = Color32::from_rgb(68, 74, 85);    // #444A55
-    pub const BORDER_TILE: Color32 = Color32::from_rgb(44, 47, 53);     // #2C2F35
+    pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(232, 230, 240);  // #E8E6F0 hairlines
+    pub const BORDER_CONTROL: Color32 = Color32::from_rgb(221, 219, 231); // #DDDBE7 inputs
+    pub const BORDER_HOVER: Color32 = Color32::from_rgb(196, 192, 212);   // #C4C0D4
 
-    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(238, 241, 246); // #EEF1F6
-    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(176, 184, 196); // #B0B8C4
-    pub const TEXT_MUTED: Color32 = Color32::from_rgb(124, 132, 144);   // #7C8490
-    pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(14, 22, 20);  // #0E1614
+    pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(28, 26, 38);      // #1C1A26
+    pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(88, 86, 104);   // #585668
+    pub const TEXT_MUTED: Color32 = Color32::from_rgb(138, 136, 154);     // #8A889A
+    pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(255, 255, 255);
 
-    pub const ACCENT: Color32 = Color32::from_rgb(122, 228, 196);       // #7AE4C4 (mint)
-    pub const ACCENT_HOVER: Color32 = Color32::from_rgb(144, 236, 208); // #90ECD0
-    pub const ACCENT_SOFT: Color32 = Color32::from_rgba_premultiplied(24, 48, 42, 255); // soft mint tint on dark
-    pub const ACCENT_BORDER: Color32 = Color32::from_rgb(86, 194, 162); // #56C2A2
+    pub const ACCENT: Color32 = Color32::from_rgb(112, 76, 222);          // #704CDE violet
+    pub const ACCENT_HOVER: Color32 = Color32::from_rgb(99, 63, 208);     // #633FD0
+    pub const ACCENT_PRESSED: Color32 = Color32::from_rgb(86, 52, 190);   // #5634BE
+    pub const ACCENT_TEXT: Color32 = Color32::from_rgb(94, 60, 200);      // #5E3CC8 text on soft fill
+    pub const ACCENT_SOFT: Color32 = Color32::from_rgb(237, 232, 253);    // #EDE8FD selected fill
+    pub const ACCENT_BORDER: Color32 = Color32::from_rgb(196, 180, 246);  // #C4B4F6
 
-    pub const WARN_AMBER: Color32 = Color32::from_rgb(240, 178, 78);
-    pub const DANGER_RED: Color32 = Color32::from_rgb(224, 92, 92);
-    pub const DANGER_BG: Color32 = Color32::from_rgb(56, 26, 30);
-    pub const DANGER_BORDER: Color32 = Color32::from_rgb(112, 46, 54);
+    pub const SUCCESS: Color32 = Color32::from_rgb(34, 160, 107);
+    pub const WARN_AMBER: Color32 = Color32::from_rgb(214, 138, 20);
+    pub const DANGER_RED: Color32 = Color32::from_rgb(214, 60, 66);
+    pub const DANGER_BG: Color32 = Color32::from_rgb(253, 236, 237);
+    pub const DANGER_BORDER: Color32 = Color32::from_rgb(244, 190, 193);
+
+    // Deck hardware preview (stays dark, like the physical device)
+    pub const BG_BEZEL: Color32 = Color32::from_rgb(38, 38, 42);         // #26262A device body
+    pub const BG_TILE_EMPTY: Color32 = Color32::from_rgb(24, 24, 27);    // #18181B key
+    pub const BORDER_TILE: Color32 = Color32::from_rgb(58, 58, 64);      // #3A3A40 key edge
+    pub const DECK_TEXT: Color32 = Color32::from_rgb(236, 236, 240);
+    pub const DECK_TEXT_MUTED: Color32 = Color32::from_rgb(120, 120, 130);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,33 +105,52 @@ pub enum Icon {
     Text,
     Back,
     Multi,
-    MoveArrows,
-    MouseClick,
-    MouseDouble,
     Bolt,
+    Grid,
+    Device,
+    Puzzle,
+    Store,
+    Layers,
+    Palette,
+    Search,
+    Star,
+    Grip,
+    Code,
+    Rocket,
 }
 
 impl Icon {
     pub fn from_builtin_name(name: &str) -> Option<Self> {
         match name {
             "folder" => Some(Self::Folder),
-            "back" => Some(Self::Back),
-            "next_page" => Some(Self::ChevronRight),
+            "back" | "arrow_left" => Some(Self::Back),
+            "next_page" | "arrow_right" => Some(Self::ChevronRight),
             "prev_page" => Some(Self::ChevronLeft),
+            "arrow_up" => Some(Self::Upload),
+            "arrow_down" => Some(Self::Download),
+            "refresh" => Some(Self::Refresh),
+            "home" | "discord_home" => Some(Self::Home),
+            "settings" | "discord_settings" => Some(Self::Settings),
+            "close" | "x" | "discord_leave" => Some(Self::Close),
+            "apps" | "grid" | "discord_soundboard" => Some(Self::Multi),
+            "link" | "web" => Some(Self::Web),
+            "lock" | "bookmark" => Some(Self::Page),
+            "windows" | "apple" | "linux" => Some(Self::Desktop),
+            "mic" | "discord_mic" => Some(Self::Waveform),
             "play_pause" => Some(Self::PlayPause),
-            "mute" => Some(Self::Mute),
+            "mute" | "discord_muted" => Some(Self::Mute),
             "vol_up" => Some(Self::VolumeUp),
             "vol_down" => Some(Self::VolumeDown),
             "brightness" => Some(Self::Sun),
             "sleep" => Some(Self::Moon),
-            "web" => Some(Self::Web),
+            "bolt" | "dynamic_bolt" => Some(Self::Bolt),
             "terminal" | "cmd" => Some(Self::Terminal),
             "hotkey" => Some(Self::Hotkey),
             "text" => Some(Self::Text),
             "open" => Some(Self::OpenApp),
             "screenshot" => Some(Self::Screenshot),
-            "desktop" => Some(Self::Desktop),
-            "audio" | "headphones" => Some(Self::Headphones),
+            "desktop" | "discord_share" => Some(Self::Desktop),
+            "audio" | "headphones" | "discord_deafen" => Some(Self::Headphones),
             "clock" => Some(Self::Clock),
             "cpu" => Some(Self::Cpu),
             "ram" => Some(Self::Ram),
@@ -483,28 +527,6 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stro
             painter.add(egui::Shape::line(vec![p(4.0, 13.0), p(12.0, 17.2), p(20.0, 13.0)], st));
             painter.add(egui::Shape::line(vec![p(4.0, 16.5), p(12.0, 20.5), p(20.0, 16.5)], st));
         }
-        Icon::MoveArrows => {
-            painter.line_segment([p(12.0, 4.0), p(12.0, 20.0)], st);
-            painter.line_segment([p(4.0, 12.0), p(20.0, 12.0)], st);
-            painter.add(egui::Shape::line(vec![p(9.5, 6.5), p(12.0, 4.0), p(14.5, 6.5)], st));
-            painter.add(egui::Shape::line(vec![p(9.5, 17.5), p(12.0, 20.0), p(14.5, 17.5)], st));
-            painter.add(egui::Shape::line(vec![p(6.5, 9.5), p(4.0, 12.0), p(6.5, 14.5)], st));
-            painter.add(egui::Shape::line(vec![p(17.5, 9.5), p(20.0, 12.0), p(17.5, 14.5)], st));
-        }
-        Icon::MouseClick => {
-            let body = Rect::from_min_max(p(6.5, 4.0), p(17.5, 20.0));
-            painter.rect_stroke(body, CornerRadius::same((5.5 * u).max(3.0) as u8), st, StrokeKind::Middle);
-            painter.line_segment([p(12.0, 4.0), p(12.0, 10.5)], st);
-            painter.line_segment([p(6.5, 10.5), p(17.5, 10.5)], st);
-        }
-        Icon::MouseDouble => {
-            let body = Rect::from_min_max(p(7.5, 5.2), p(18.0, 20.0));
-            painter.rect_stroke(body, CornerRadius::same((5.2 * u).max(3.0) as u8), st, StrokeKind::Middle);
-            painter.line_segment([p(12.8, 5.2), p(12.8, 11.2)], st);
-            painter.line_segment([p(7.5, 11.2), p(18.0, 11.2)], st);
-            painter.line_segment([p(4.2, 6.5), p(6.2, 8.2)], st);
-            painter.line_segment([p(5.8, 3.6), p(7.4, 5.6)], st);
-        }
         Icon::Bolt => {
             let pts = vec![
                 p(13.5, 3.0),
@@ -515,6 +537,93 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stro
                 p(12.4, 11.0),
             ];
             painter.add(egui::Shape::closed_line(pts, st));
+        }
+        Icon::Grid => {
+            let r = CornerRadius::same((2.2 * u).max(1.0) as u8);
+            for (x, y) in [(4.0, 4.0), (13.5, 4.0), (4.0, 13.5), (13.5, 13.5)] {
+                painter.rect_stroke(Rect::from_min_max(p(x, y), p(x + 6.5, y + 6.5)), r, st, StrokeKind::Middle);
+            }
+        }
+        Icon::Device => {
+            let body = Rect::from_min_max(p(3.0, 5.5), p(21.0, 18.5));
+            painter.rect_stroke(body, CornerRadius::same((2.6 * u).max(1.0) as u8), st, StrokeKind::Middle);
+        }
+        Icon::Puzzle => {
+            painter.add(egui::Shape::line(
+                vec![
+                    p(5.0, 9.0), p(5.0, 6.0), p(9.0, 6.0), p(9.0, 5.0), p(10.0, 3.6), p(12.0, 3.6),
+                    p(13.0, 5.0), p(13.0, 6.0), p(17.0, 6.0), p(17.0, 10.0), p(18.2, 10.0), p(19.6, 11.0),
+                    p(19.6, 13.0), p(18.2, 14.0), p(17.0, 14.0), p(17.0, 19.0), p(13.0, 19.0), p(13.0, 17.6),
+                    p(12.0, 16.4), p(10.0, 16.4), p(9.0, 17.6), p(9.0, 19.0), p(5.0, 19.0), p(5.0, 15.0),
+                    p(6.4, 15.0), p(7.6, 14.0), p(7.6, 12.0), p(6.4, 11.0), p(5.0, 11.0), p(5.0, 9.0),
+                ],
+                st,
+            ));
+        }
+        Icon::Store => {
+            painter.add(egui::Shape::line(vec![p(4.0, 9.0), p(5.5, 4.5), p(18.5, 4.5), p(20.0, 9.0)], st));
+            painter.add(egui::Shape::line(
+                vec![p(4.0, 9.0), p(5.0, 11.0), p(7.0, 11.6), p(9.2, 10.4), p(12.0, 11.6), p(14.8, 10.4), p(17.0, 11.6), p(19.0, 11.0), p(20.0, 9.0)],
+                st,
+            ));
+            painter.line_segment([p(4.0, 9.0), p(20.0, 9.0)], st);
+            painter.add(egui::Shape::line(vec![p(5.5, 12.0), p(5.5, 19.5), p(18.5, 19.5), p(18.5, 12.0)], st));
+            painter.add(egui::Shape::line(vec![p(10.0, 19.5), p(10.0, 15.0), p(14.0, 15.0), p(14.0, 19.5)], st));
+        }
+        Icon::Layers => {
+            painter.add(egui::Shape::closed_line(
+                vec![p(12.0, 3.8), p(20.5, 8.2), p(12.0, 12.6), p(3.5, 8.2)],
+                st,
+            ));
+            painter.add(egui::Shape::line(vec![p(3.5, 12.2), p(12.0, 16.6), p(20.5, 12.2)], st));
+            painter.add(egui::Shape::line(vec![p(3.5, 16.0), p(12.0, 20.4), p(20.5, 16.0)], st));
+        }
+        Icon::Palette => {
+            let mut pts = Vec::with_capacity(32);
+            for i in 0..=28 {
+                let a = 0.55 + (i as f32 / 28.0) * (TAU - 0.9);
+                pts.push(c + vec2(a.cos(), a.sin()) * (8.4 * u));
+            }
+            pts.push(p(17.0, 15.6));
+            pts.push(p(15.0, 14.8));
+            pts.push(p(14.0, 16.8));
+            painter.add(egui::Shape::line(pts, st));
+            for (x, y) in [(8.2, 10.0), (11.0, 7.2), (14.8, 7.6), (8.4, 14.0)] {
+                painter.circle_filled(p(x, y), 1.25 * u, color);
+            }
+        }
+        Icon::Search => {
+            painter.circle_stroke(p(10.5, 10.5), 6.0 * u, st);
+            painter.line_segment([p(15.0, 15.0), p(20.0, 20.0)], st);
+        }
+        Icon::Star => {
+            let mut pts = Vec::with_capacity(10);
+            for i in 0..10 {
+                let a = -std::f32::consts::FRAC_PI_2 + (i as f32) * TAU / 10.0;
+                let r = if i % 2 == 0 { 8.6 } else { 3.8 };
+                pts.push(c + vec2(a.cos(), a.sin()) * (r * u));
+            }
+            painter.add(egui::Shape::closed_line(pts, st));
+        }
+        Icon::Grip => {
+            for (x, y) in [(9.0, 6.0), (15.0, 6.0), (9.0, 12.0), (15.0, 12.0), (9.0, 18.0), (15.0, 18.0)] {
+                painter.circle_filled(p(x, y), 1.5 * u, color);
+            }
+        }
+        Icon::Code => {
+            painter.add(egui::Shape::line(vec![p(8.0, 7.0), p(3.5, 12.0), p(8.0, 17.0)], st));
+            painter.add(egui::Shape::line(vec![p(16.0, 7.0), p(20.5, 12.0), p(16.0, 17.0)], st));
+            painter.line_segment([p(13.6, 5.0), p(10.4, 19.0)], st);
+        }
+        Icon::Rocket => {
+            painter.add(egui::Shape::closed_line(
+                vec![p(19.6, 4.4), p(19.2, 9.0), p(13.0, 15.2), p(8.8, 11.0), p(15.0, 4.8)],
+                st,
+            ));
+            painter.circle_stroke(p(15.4, 8.6), 1.5 * u, st);
+            painter.add(egui::Shape::line(vec![p(10.4, 9.4), p(6.6, 9.6), p(4.6, 11.8), p(8.8, 12.4)], st));
+            painter.add(egui::Shape::line(vec![p(14.6, 13.6), p(14.4, 17.4), p(12.2, 19.4), p(11.6, 15.2)], st));
+            painter.line_segment([p(7.8, 16.2), p(4.6, 19.4)], st);
         }
     }
 }
@@ -557,7 +666,7 @@ pub fn mint_slider(
             pos2(track_left, cy - track_h * 0.5),
             pos2(track_right, cy + track_h * 0.5),
         );
-        painter.rect_filled(bg_track, CornerRadius::same(3), Color32::from_rgb(44, 48, 56));
+        painter.rect_filled(bg_track, CornerRadius::same(3), Theme::BORDER_CONTROL);
 
         let fill_track = Rect::from_min_max(
             pos2(track_left, cy - track_h * 0.5),
@@ -569,10 +678,11 @@ pub fn mint_slider(
             painter.circle_filled(
                 pos2(thumb_x, cy),
                 thumb_r + 3.0,
-                Color32::from_rgba_unmultiplied(122, 228, 196, 42),
+                Color32::from_rgba_unmultiplied(112, 76, 222, 40),
             );
         }
-        painter.circle_filled(pos2(thumb_x, cy), thumb_r, Color32::from_rgb(248, 250, 252));
+        painter.circle_filled(pos2(thumb_x, cy), thumb_r, Color32::WHITE);
+        painter.circle_stroke(pos2(thumb_x, cy), thumb_r, Stroke::new(1.0_f32, Theme::BORDER_HOVER));
     }
 
     resp
@@ -619,55 +729,37 @@ pub fn icon_button(
     resp
 }
 
-/// Left sidebar navigation row with crisp outline icon and soft mint active state.
+/// Left sidebar navigation row: large outline icon, soft violet active pill.
 pub fn sidebar_nav_item(
     ui: &mut egui::Ui,
     icon: Icon,
     label: &str,
     active: bool,
 ) -> Response {
-    let desired = vec2(ui.available_width(), 32.0);
+    let desired = vec2(ui.available_width(), 46.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let fill = if active {
             Theme::ACCENT_SOFT
         } else if resp.hovered() {
-            Theme::BG_HOVER
+            Theme::BG_CHIP_HOVER
         } else {
             Color32::TRANSPARENT
         };
         if fill != Color32::TRANSPARENT {
-            painter.rect_filled(rect, CornerRadius::same(7), fill);
+            painter.rect_filled(rect, CornerRadius::same(10), fill);
         }
-
-        let icon_color = if active {
-            Theme::ACCENT
-        } else if resp.hovered() {
-            Theme::TEXT_PRIMARY
-        } else {
-            Theme::TEXT_SECONDARY
-        };
-        let text_color = if active {
-            Theme::ACCENT
-        } else if resp.hovered() {
-            Theme::TEXT_PRIMARY
-        } else {
-            Theme::TEXT_SECONDARY
-        };
-
-        let icon_rect = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(15.5));
+        let icon_color = if active { Theme::ACCENT } else { Theme::TEXT_SECONDARY };
+        let text_color = if active || resp.hovered() { Theme::TEXT_PRIMARY } else { Theme::TEXT_PRIMARY };
+        let icon_rect = Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), Vec2::splat(22.0));
         draw_icon(painter, icon_rect, icon, icon_color, 1.5);
-
-        let clip = Rect::from_min_max(
-            pos2(rect.left() + 34.0, rect.top()),
-            pos2(rect.right() - 6.0, rect.bottom()),
-        );
-        painter.with_clip_rect(clip).text(
-            pos2(rect.left() + 34.0, rect.center().y),
+        painter.text(
+            pos2(rect.left() + 52.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
-            egui::FontId::proportional(13.0),
+            if active { semibold(15.5) } else { egui::FontId::proportional(15.5) },
             text_color,
         );
     }
@@ -777,7 +869,7 @@ pub fn sidebar_managed_item(
         if show_actions {
             // Rename pencil button
             if ren_hovered {
-                painter.rect_filled(ren_rect, CornerRadius::same(5), Color32::from_rgba_unmultiplied(255, 255, 255, 18));
+                painter.rect_filled(ren_rect, CornerRadius::same(5), Theme::BG_CHIP_HOVER);
             }
             let ren_col = if ren_hovered {
                 Theme::TEXT_PRIMARY
@@ -876,7 +968,7 @@ pub fn outlined_icon_button(
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let (fill, border, fg) = if resp.hovered() && danger_hover {
-            (Theme::DANGER_BG, Theme::DANGER_BORDER, Color32::from_rgb(255, 175, 175))
+            (Theme::DANGER_BG, Theme::DANGER_BORDER, Theme::DANGER_RED)
         } else if resp.hovered() {
             (Theme::BG_HOVER, Theme::BORDER_HOVER, Theme::TEXT_PRIMARY)
         } else {
@@ -892,43 +984,6 @@ pub fn outlined_icon_button(
             pos2(start_x + 21.0, rect.center().y - galley.size().y * 0.5),
             galley,
             fg,
-        );
-    }
-    resp
-}
-
-/// Primary solid mint button with dark icon & bold label ("Save to deck").
-pub fn primary_mint_button(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    label: &str,
-    min_size: Vec2,
-) -> Response {
-    let font = egui::FontId::proportional(13.0);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), font, Theme::TEXT_ON_ACCENT);
-    let content_w = 14.0 + 7.0 + galley.size().x;
-    let w = (content_w + 24.0).max(min_size.x);
-    let h = min_size.y.max(36.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let fill = if resp.is_pointer_button_down_on() {
-            Color32::from_rgb(102, 208, 176)
-        } else if resp.hovered() {
-            Theme::ACCENT_HOVER
-        } else {
-            Theme::ACCENT
-        };
-        painter.rect_filled(rect, CornerRadius::same(8), fill);
-
-        let start_x = rect.center().x - content_w * 0.5;
-        let icon_rect = Rect::from_center_size(pos2(start_x + 7.0, rect.center().y), Vec2::splat(14.5));
-        draw_icon(painter, icon_rect, icon, Theme::TEXT_ON_ACCENT, 2.0);
-        painter.galley(
-            pos2(start_x + 21.0, rect.center().y - galley.size().y * 0.5),
-            galley,
-            Theme::TEXT_ON_ACCENT,
         );
     }
     resp
@@ -952,6 +1007,207 @@ pub fn h_divider(ui: &mut egui::Ui) {
     if ui.is_rect_visible(rect) {
         ui.painter().line_segment(
             [pos2(rect.left(), rect.center().y), pos2(rect.right(), rect.center().y)],
+            Stroke::new(1.0_f32, Theme::BORDER_SUBTLE),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared building blocks for the light UI (cards, tabs, toggles, buttons).
+// ---------------------------------------------------------------------------
+
+/// White rounded card with a hairline border, as used for settings groups,
+/// inspector panels and plugin cards.
+pub fn card_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(Theme::BG_SURFACE)
+        .corner_radius(CornerRadius::same(12))
+        .stroke(Stroke::new(1.0_f32, Theme::BORDER_SUBTLE))
+        .inner_margin(egui::Margin::same(16))
+}
+
+/// Large page title ("Settings", "Plugins").
+pub fn page_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(bold_text(text, 30.0));
+}
+
+/// Section heading inside a page ("App", "Behavior", "Action").
+pub fn section_heading(ui: &mut egui::Ui, text: &str) {
+    ui.label(bold_text(text, 17.0));
+}
+
+/// Small bold field label above a control ("Application", "Label").
+pub fn field_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(bold_text(text, 13.5));
+}
+
+/// Pill tab strip with an icon per tab and a hairline underneath, matching
+/// the "Layout | Pages | Shortcuts | Appearance" header. Returns true when the
+/// selection changed.
+pub fn tab_strip(ui: &mut egui::Ui, tabs: &[(Icon, &str)], selected: &mut usize) -> bool {
+    let mut changed = false;
+    let start = ui.cursor().min;
+    let full_w = ui.available_width();
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (i, (icon, label)) in tabs.iter().enumerate() {
+            let font = egui::FontId::proportional(14.0);
+            let galley = ui.painter().layout_no_wrap(label.to_string(), font, Theme::TEXT_PRIMARY);
+            let w = 16.0 + 8.0 + galley.size().x + 36.0;
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, 38.0), Sense::click());
+            let active = *selected == i;
+            if ui.is_rect_visible(rect) {
+                let painter = ui.painter();
+                if active {
+                    painter.rect_filled(rect, CornerRadius::same(9), Theme::ACCENT_SOFT);
+                    painter.rect_stroke(rect, CornerRadius::same(9), Stroke::new(1.0_f32, Theme::ACCENT_BORDER), StrokeKind::Inside);
+                } else if resp.hovered() {
+                    painter.rect_filled(rect, CornerRadius::same(9), Theme::BG_HOVER);
+                }
+                let fg = if active { Theme::ACCENT_TEXT } else if resp.hovered() { Theme::TEXT_PRIMARY } else { Theme::TEXT_SECONDARY };
+                let x0 = rect.left() + 18.0;
+                draw_icon(painter, Rect::from_center_size(pos2(x0 + 8.0, rect.center().y), Vec2::splat(17.0)), *icon, fg, 1.5);
+                painter.galley(pos2(x0 + 24.0, rect.center().y - galley.size().y * 0.5), galley, fg);
+            }
+            if resp.clicked() && !active {
+                *selected = i;
+                changed = true;
+            }
+        }
+    });
+    let y = row.response.rect.bottom() + 3.0;
+    ui.painter().line_segment(
+        [pos2(start.x, y), pos2(start.x + full_w, y)],
+        Stroke::new(1.0_f32, Theme::BORDER_SUBTLE),
+    );
+    ui.add_space(8.0);
+    changed
+}
+
+/// iOS-style violet toggle switch. Returns the response; `on` flips on click.
+pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> Response {
+    let size = vec2(44.0, 26.0);
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+        let painter = ui.painter();
+        let off_fill = if resp.hovered() { Theme::BORDER_HOVER } else { Theme::BORDER_CONTROL };
+        let fill = lerp_color(off_fill, Theme::ACCENT, t);
+        painter.rect_filled(rect, CornerRadius::same(13), fill);
+        let r = rect.height() * 0.5 - 3.0;
+        let x = egui::lerp((rect.left() + r + 3.0)..=(rect.right() - r - 3.0), t);
+        painter.circle_filled(pos2(x, rect.center().y + 0.5), r, Color32::from_black_alpha(28));
+        painter.circle_filled(pos2(x, rect.center().y), r, Color32::WHITE);
+    }
+    resp
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+/// Solid violet button with white label and optional leading icon ("Save").
+pub fn primary_button(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, min_size: Vec2) -> Response {
+    let font = semibold(14.0);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, Theme::TEXT_ON_ACCENT);
+    let icon_w = if icon.is_some() { 22.0 } else { 0.0 };
+    let content_w = icon_w + galley.size().x;
+    let w = (content_w + 32.0).max(min_size.x);
+    let h = min_size.y.max(32.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let fill = if resp.is_pointer_button_down_on() {
+            Theme::ACCENT_PRESSED
+        } else if resp.hovered() {
+            Theme::ACCENT_HOVER
+        } else {
+            Theme::ACCENT
+        };
+        painter.rect_filled(rect, CornerRadius::same(9), fill);
+        let x0 = rect.center().x - content_w * 0.5;
+        if let Some(icon) = icon {
+            draw_icon(painter, Rect::from_center_size(pos2(x0 + 8.0, rect.center().y), Vec2::splat(15.0)), icon, Theme::TEXT_ON_ACCENT, 1.8);
+        }
+        painter.galley(pos2(x0 + icon_w, rect.center().y - galley.size().y * 0.5), galley, Theme::TEXT_ON_ACCENT);
+    }
+    resp
+}
+
+/// White bordered button ("Check Now", "Change Icon...", "...").
+pub fn secondary_button(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, min_size: Vec2) -> Response {
+    let font = egui::FontId::proportional(13.5);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, Theme::TEXT_PRIMARY);
+    let icon_w = if icon.is_some() { if label.is_empty() { 16.0 } else { 22.0 } } else { 0.0 };
+    let content_w = icon_w + galley.size().x;
+    let w = (content_w + 28.0).max(min_size.x);
+    let h = min_size.y.max(30.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let fill = if resp.hovered() { Theme::BG_HOVER } else { Theme::BG_SURFACE };
+        let border = if resp.hovered() { Theme::BORDER_HOVER } else { Theme::BORDER_CONTROL };
+        painter.rect_filled(rect, CornerRadius::same(9), fill);
+        painter.rect_stroke(rect, CornerRadius::same(9), Stroke::new(1.0_f32, border), StrokeKind::Inside);
+        let x0 = rect.center().x - content_w * 0.5;
+        if let Some(icon) = icon {
+            draw_icon(painter, Rect::from_center_size(pos2(x0 + 8.0, rect.center().y), Vec2::splat(15.0)), icon, Theme::TEXT_PRIMARY, 1.5);
+        }
+        painter.galley(pos2(x0 + icon_w, rect.center().y - galley.size().y * 0.5), galley, Theme::TEXT_PRIMARY);
+    }
+    resp
+}
+
+/// Small rounded label chip ("Default", "Featured", update counts).
+pub fn badge(ui: &mut egui::Ui, text: &str, fill: Color32, fg: Color32) -> Response {
+    let font = egui::FontId::proportional(12.0);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, fg);
+    let size = vec2(galley.size().x + 16.0, 22.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        ui.painter().galley(rect.center() - galley.size() * 0.5, galley, fg);
+    }
+    resp
+}
+
+/// One row inside a settings card: icon, title, subtitle, and a right-aligned
+/// control drawn by `control`. Rows separate with a hairline when `divider`.
+pub fn settings_row(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    title: &str,
+    subtitle: &str,
+    divider: bool,
+    control: impl FnOnce(&mut egui::Ui),
+) {
+    let w = ui.available_width();
+    ui.allocate_ui_with_layout(vec2(w, 60.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_height(60.0);
+        let (ir, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+        draw_icon(ui.painter(), Rect::from_center_size(ir.center(), Vec2::splat(22.0)), icon, Theme::TEXT_SECONDARY, 1.5);
+        ui.add_space(10.0);
+        let text_h = if subtitle.is_empty() { 20.0 } else { 40.0 };
+        ui.allocate_ui_with_layout(vec2(w * 0.55, text_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(bold_text(title, 14.5));
+            if !subtitle.is_empty() {
+                ui.label(egui::RichText::new(subtitle).size(12.5).color(Theme::TEXT_SECONDARY));
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            control(ui);
+        });
+    });
+    if divider {
+        let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+        ui.painter().line_segment(
+            [pos2(r.left() + 46.0, r.center().y), pos2(r.right(), r.center().y)],
             Stroke::new(1.0_f32, Theme::BORDER_SUBTLE),
         );
     }

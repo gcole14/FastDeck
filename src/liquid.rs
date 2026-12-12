@@ -7,11 +7,10 @@ use image::{Rgb, RgbImage};
 use std::{f32::consts::TAU, sync::LazyLock, time::Instant};
 
 type Color = [u8; 3];
-const BG: Color = [14, 16, 22];
+const BG: Color = [0, 0, 0];
 static FONT: LazyLock<Option<FontVec>> = LazyLock::new(|| {
-    std::fs::read(r"C:\Windows\Fonts\seguisb.ttf")
+    FontVec::try_from_vec(super::ALLO_SEMIBOLD.to_vec())
         .ok()
-        .and_then(|b| FontVec::try_from_vec(b).ok())
         .or_else(super::load_system_font)
 });
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -1103,7 +1102,7 @@ mod tests {
 
         for m in [NetMetric::Ping, NetMetric::Download, NetMetric::Upload] {
             let mut widget = NetworkGraphWidget::new(m);
-            // Background edge column remains pure #0E1016 (no graph fill)
+            // Background edge column remains pure #000000 (no graph fill)
             let img = widget.frame(96, 96, Some(42.0), 150.0, 1.0);
             assert!((0..96).all(|y| img.get_pixel(0, y).0 == BG));
             let offline = widget.frame(72, 72, None, 150.0, 1.0);

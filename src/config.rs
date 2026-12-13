@@ -842,6 +842,35 @@ impl DeckConfig {
         fs::write(path, text)
     }
 
+    /// The layout shipped with FastDeck (`assets/default.toml`), prepared for this PC:
+    /// `%VAR%` paths in Open actions are expanded, and keys whose app is not installed are removed.
+    pub fn bundled_default() -> Self {
+        let mut cfg: Self = toml::from_str(BUNDLED_DEFAULT_TOML)
+            .expect("assets/default.toml must parse as a DeckConfig");
+        cfg.migrate_legacy_backgrounds();
+        let prune = |keys: &mut Vec<KeyConfig>| {
+            keys.retain_mut(|kc| match &mut kc.action {
+                ActionConfig::Open { path, .. } => match resolve_bundled_path(path) {
+                    Some(found) => {
+                        *path = found;
+                        true
+                    }
+                    None => false,
+                },
+                _ => true,
+            });
+        };
+        for p in cfg.pages.iter_mut().chain(cfg.folders.iter_mut()) {
+            prune(&mut p.keys);
+        }
+        for p in cfg.dynamic_pages.iter_mut() {
+            prune(&mut p.keys);
+        }
+        cfg
+    }
+
+    /// Small built-in deck used as a fixture by the tests.
+    #[cfg(test)]
     pub fn default_demo() -> Self {
         let make_key = |index: usize,
                         title: &str,
@@ -995,6 +1024,54 @@ impl DeckConfig {
             dynamic_pages: default_dynamic_pages(),
         }
     }
+}
+
+const BUNDLED_DEFAULT_TOML: &str = include_str!("../assets/default.toml");
+
+/// Program roots an app may live under. A bundled path under one root is also
+/// tried under the others, since e.g. Brave installs per-user or per-machine.
+const APP_ROOTS: [&str; 3] = ["%ProgramFiles%", "%ProgramFiles(x86)%", "%LOCALAPPDATA%"];
+
+fn expand_env_vars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) => {
+                let name = &after[..end];
+                match std::env::var(name) {
+                    Ok(val) if !name.is_empty() => out.push_str(&val),
+                    _ => {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Expands a bundled Open path and returns it if the target exists on this PC.
+fn resolve_bundled_path(raw: &str) -> Option<String> {
+    let mut candidates = vec![raw.to_string()];
+    if let Some(root) = APP_ROOTS.iter().find(|r| raw.starts_with(*r)) {
+        let tail = &raw[root.len()..];
+        candidates.extend(APP_ROOTS.iter().filter(|r| *r != root).map(|r| format!("{r}{tail}")));
+    }
+    candidates
+        .into_iter()
+        .map(|c| expand_env_vars(&c))
+        .find(|p| !p.contains('%') && Path::new(p).exists())
 }
 
 pub fn default_dynamic_pages() -> Vec<DynamicPageConfig> {
@@ -1274,6 +1351,39 @@ pub fn preset_league_dynamic_page() -> DynamicPageConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bundled_default_parses_and_is_portable() {
+        let cfg = DeckConfig::bundled_default();
+        assert_eq!(cfg.pages.len(), 2);
+        assert_eq!(cfg.dynamic_pages.len(), 2);
+        let all_keys = cfg
+            .pages
+            .iter()
+            .chain(cfg.folders.iter())
+            .flat_map(|p| p.keys.iter())
+            .chain(cfg.dynamic_pages.iter().flat_map(|p| p.keys.iter()));
+        for kc in all_keys {
+            assert!(kc.image.is_none(), "bundled keys must not reference local image files");
+            if let ActionConfig::Open { path, .. } = &kc.action {
+                assert!(!path.contains('%'), "unexpanded path {path}");
+                assert!(std::path::Path::new(path).exists(), "missing app kept: {path}");
+            }
+            if let ActionConfig::Hotkey { key: Some(k), .. } = &kc.action {
+                assert!(!matches!(k.as_str(), "F15" | "F16" | "F18"), "personal hotkey {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn bundled_paths_fall_back_across_program_roots() {
+        assert_eq!(resolve_bundled_path(r"%LOCALAPPDATA%\definitely-not-here\x.exe"), None);
+        let win = std::env::var("WINDIR").unwrap();
+        assert_eq!(
+            resolve_bundled_path(r"%WINDIR%\explorer.exe").as_deref(),
+            Some(format!(r"{win}\explorer.exe").as_str())
+        );
+    }
+
     use super::*;
 
     #[test]

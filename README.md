@@ -27,6 +27,12 @@ An ultra-lightweight, native Rust desktop app and USB HID controller for Elgato 
 | Cached Page Switch (15 keys) | — | **0.009 ms** | **0.009 ms** |
 | Full 15-Key USB HID Push | — | **4.28 ms** (0.29 ms/key) | **4.28 ms** (0.29 ms/key) |
 
+## Install
+
+Download **`FastDeck-Setup.exe`** from the [latest release](https://github.com/gcole14/FastDeck/releases/latest). It installs for your user only (no admin prompt) into `%LOCALAPPDATA%\Programs\FastDeck`, adds a Start Menu shortcut and an uninstall entry, and can start FastDeck with Windows. Prefer a portable copy? Download `fastdeck.exe` instead.
+
+On first launch FastDeck imports your Elgato Stream Deck profiles if it finds any. Otherwise it starts with the bundled layout ([`assets/default.toml`](assets/default.toml)): a live dashboard (ping, network, CPU, GPU, RAM, AI usage), an Apps page, a Links folder, and auto-switching Discord and League of Legends pages. App shortcuts for apps that aren't installed are left out.
+
 ## Usage
 
 > Tip: Quit the official Elgato Stream Deck app first so both apps don't compete for key presses and display updates.

@@ -29,14 +29,29 @@ jobs:
       - name: Build release binary
         run: cargo build --release
 
+      - name: Build installer
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $version = $env:TAG -replace '^v', ''
+          & $iscc /Q "/DAppVersion=$version" installer\fastdeck.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         shell: pwsh
         run: |
+          # fastdeck.exe must stay attached: the in-app updater downloads it by name.
+          $assets = @("target/release/fastdeck.exe", "target/installer/FastDeck-Setup.exe")
           if (gh release view $env:TAG 2>$null) {
-            gh release upload $env:TAG target/release/fastdeck.exe --clobber
+            gh release upload $env:TAG @assets --clobber
           } else {
-            gh release create $env:TAG target/release/fastdeck.exe --title "FastDeck $env:TAG" --generate-notes
+            gh release create $env:TAG @assets --title "FastDeck $env:TAG" --generate-notes
           }

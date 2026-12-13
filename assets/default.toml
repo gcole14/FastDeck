@@ -1,0 +1,569 @@
+# FastDeck bundled default layout. Written to %APPDATA%\FastDeck\fastdeck.toml on first run
+# when no Elgato profiles are found. %VAR% paths are expanded and missing apps are dropped.
+brightness = 80
+sleep_timeout_secs = 0
+web_port = 47321
+dynamic_auto_switch = true
+icon_color = "#eef1f6"
+
+[[pages]]
+id = "ed338a44-92cb-4e6d-9e6d-e03083ae5678"
+name = "Dashboard"
+
+[[pages.keys]]
+index = 0
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+widget = "ping"
+
+[pages.keys.usage]
+weekly = false
+fps = 20
+icon_scale = 0.6000000238418579
+
+[pages.keys.action]
+type = "none"
+
+[[pages.keys]]
+index = 1
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+widget = "gpu"
+
+[pages.keys.usage]
+weekly = false
+fps = 20
+icon_scale = 0.6000000238418579
+
+[pages.keys.action]
+type = "none"
+
+[[pages.keys]]
+index = 2
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 11.0
+bg = "#000000"
+widget = "claude"
+
+[pages.keys.usage]
+weekly = false
+fps = 20
+icon_scale = 0.800000011920929
+
+[pages.keys.action]
+type = "none"
+
+[[pages.keys]]
+index = 4
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+icon = "lock"
+icon_color = "#ffffff"
+
+[pages.keys.action]
+type = "hotkey"
+modifiers = []
+key = "L"
+
+[[pages.keys]]
+index = 5
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+widget = "download"
+
+[pages.keys.usage]
+weekly = false
+fps = 20
+icon_scale = 0.6000000238418579
+
+[pages.keys.action]
+type = "none"
+
+[[pages.keys]]
+index = 6
+title = "CPU"
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.5
+bg = "#000000"
+icon = "cpu"
+widget = "cpu"
+
+[pages.keys.usage]
+weekly = false
+fps = 20
+icon_scale = 0.6000000238418579
+
+[pages.keys.action]
+type = "none"
+
+[[pages.keys]]
+index = 7
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 11.0
+bg = "#000000"
+widget = "codex"
+
+[pages.keys.usage]
+weekly = false
+fps = 20
+icon_scale = 0.800000011920929
+
+[pages.keys.action]
+type = "none"
+
+[[pages.keys]]
+index = 8
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+icon = "folder"
+icon_color = "#ffffff"
+
+[pages.keys.action]
+type = "open"
+path = '%WINDIR%\explorer.exe'
+focus_if_running = true
+
+[[pages.keys]]
+index = 9
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+icon_color = "#ffffff"
+
+[pages.keys.action]
+type = "toggle_dynamic"
+
+[[pages.keys]]
+index = 10
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+widget = "upload"
+
+[pages.keys.usage]
+weekly = false
+fps = 20
+icon_scale = 0.6000000238418579
+
+[pages.keys.action]
+type = "none"
+
+[[pages.keys]]
+index = 11
+title = "RAM"
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.5
+bg = "#000000"
+icon = "ram"
+widget = "ram"
+
+[pages.keys.usage]
+weekly = false
+fps = 20
+icon_scale = 0.6000000238418579
+
+[pages.keys.action]
+type = "none"
+
+[[pages.keys]]
+index = 12
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 11.0
+bg = "#000000"
+widget = "antigravity"
+
+[pages.keys.usage]
+weekly = false
+fps = 20
+icon_scale = 0.800000011920929
+
+[pages.keys.action]
+type = "none"
+
+[[pages.keys]]
+index = 13
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.5
+bg = "#000000"
+icon = "link"
+icon_color = "#ffffff"
+
+[pages.keys.action]
+type = "folder"
+folder_id = "folder-links-1"
+
+[[pages.keys]]
+index = 14
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+icon = "apps"
+icon_color = "#ffffff"
+
+[pages.keys.action]
+type = "goto_page"
+page_index = 1
+
+[[pages]]
+id = "7686f600-02cb-4547-91e0-d52222fc151b"
+name = "Apps"
+
+[[pages.keys]]
+index = 0
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+
+[pages.keys.action]
+type = "open"
+path = '%ProgramFiles(x86)%\Steam\steam.exe'
+focus_if_running = true
+
+[[pages.keys]]
+index = 1
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+
+[pages.keys.action]
+type = "open"
+path = '%LOCALAPPDATA%\Discord\Update.exe'
+args = '--processStart Discord.exe'
+focus_if_running = true
+
+[[pages.keys]]
+index = 2
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+
+[pages.keys.action]
+type = "open"
+path = '%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe'
+focus_if_running = true
+
+[[pages.keys]]
+index = 3
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+
+[pages.keys.action]
+type = "open"
+path = '%LOCALAPPDATA%\Programs\Obsidian\Obsidian.exe'
+focus_if_running = true
+
+[[pages.keys]]
+index = 14
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+icon = "home"
+icon_color = "#ffffff"
+
+[pages.keys.action]
+type = "goto_page"
+page_index = 0
+
+[[folders]]
+id = "folder-links-1"
+name = "Links"
+
+[[folders.keys]]
+index = 0
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+title = "YouTube"
+icon = "web"
+icon_color = "#ffffff"
+
+[folders.keys.action]
+type = "url"
+url = "https://www.youtube.com/"
+open_in_browser = true
+
+[[folders.keys]]
+index = 14
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+icon = "home"
+icon_color = "#ffffff"
+
+[folders.keys.action]
+type = "goto_page"
+page_index = 0
+
+[[dynamic_pages]]
+id = "dynamic-discord"
+name = "Discord"
+match_processes = [
+    "Discord.exe",
+    "DiscordPTB.exe",
+    "DiscordCanary.exe",
+]
+match_titles = ["Discord"]
+enabled = true
+match_mode = "foreground"
+priority = 10
+preset = "discord"
+
+[[dynamic_pages.keys]]
+index = 0
+title = "Soundboard"
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "discord_soundboard"
+
+[dynamic_pages.keys.action]
+type = "hotkey"
+modifiers = [
+    "Ctrl",
+    "Shift",
+]
+key = "B"
+
+[[dynamic_pages.keys]]
+index = 1
+title = "Mute"
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "discord_mute"
+
+[dynamic_pages.keys.action]
+type = "hotkey"
+modifiers = [
+    "Ctrl",
+    "Shift",
+]
+key = "M"
+
+[[dynamic_pages.keys]]
+index = 2
+title = "Deafen"
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "discord_deafen"
+
+[dynamic_pages.keys.action]
+type = "hotkey"
+modifiers = [
+    "Ctrl",
+    "Shift",
+]
+key = "D"
+
+[[dynamic_pages.keys]]
+index = 9
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+icon_color = "#ffffff"
+
+[dynamic_pages.keys.action]
+type = "toggle_dynamic"
+
+[[dynamic_pages.keys]]
+index = 10
+title = "Settings"
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+icon = "discord_settings"
+
+[dynamic_pages.keys.action]
+type = "hotkey"
+modifiers = ["Ctrl"]
+key = "Comma"
+
+[[dynamic_pages.keys]]
+index = 14
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+icon = "home"
+icon_color = "#ffffff"
+
+[dynamic_pages.keys.action]
+type = "goto_page"
+page_index = 0
+
+[[dynamic_pages]]
+id = "dynamic-league"
+name = "League of Legends"
+match_processes = ["League of Legends.exe"]
+match_titles = ["League of Legends (TM) Client"]
+enabled = true
+match_mode = "running"
+priority = 50
+preset = "league"
+
+[[dynamic_pages.keys]]
+index = 0
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "lol_enemy0"
+
+[dynamic_pages.keys.action]
+type = "none"
+
+[[dynamic_pages.keys]]
+index = 1
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "lol_enemy1"
+
+[dynamic_pages.keys.action]
+type = "none"
+
+[[dynamic_pages.keys]]
+index = 2
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "lol_enemy2"
+
+[dynamic_pages.keys.action]
+type = "none"
+
+[[dynamic_pages.keys]]
+index = 3
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "lol_enemy3"
+
+[dynamic_pages.keys.action]
+type = "none"
+
+[[dynamic_pages.keys]]
+index = 4
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "lol_enemy4"
+
+[dynamic_pages.keys.action]
+type = "none"
+
+[[dynamic_pages.keys]]
+index = 5
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "lol_ally0"
+
+[dynamic_pages.keys.action]
+type = "none"
+
+[[dynamic_pages.keys]]
+index = 6
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "lol_ally1"
+
+[dynamic_pages.keys.action]
+type = "none"
+
+[[dynamic_pages.keys]]
+index = 7
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "lol_ally2"
+
+[dynamic_pages.keys.action]
+type = "none"
+
+[[dynamic_pages.keys]]
+index = 8
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "lol_ally3"
+
+[dynamic_pages.keys.action]
+type = "none"
+
+[[dynamic_pages.keys]]
+index = 9
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "lol_ally4"
+
+[dynamic_pages.keys.action]
+type = "none"
+
+[[dynamic_pages.keys]]
+index = 10
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 12.0
+bg = "#000000"
+widget = "lol_gold"
+
+[dynamic_pages.keys.action]
+type = "none"
+
+[[dynamic_pages.keys]]
+index = 14
+title_color = "#ffffff"
+title_align = "bottom"
+font_size = 13.0
+bg = "#000000"
+icon = "home"
+icon_color = "#ffffff"
+
+[dynamic_pages.keys.action]
+type = "goto_page"
+page_index = 0

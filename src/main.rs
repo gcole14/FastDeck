@@ -610,9 +610,9 @@ fn load_or_create_config(path: &PathBuf) -> DeckConfig {
         }
     }
 
-    let demo = DeckConfig::default_demo();
-    let _ = demo.save_toml(path);
-    demo
+    let cfg = DeckConfig::bundled_default();
+    let _ = cfg.save_toml(path);
+    cfg
 }
 
 fn parse_flag(args: &[String], flag: &str) -> Option<String> {

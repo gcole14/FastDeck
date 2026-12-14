@@ -8,7 +8,11 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Foundation::{FILETIME, FreeLibrary, HMODULE};
+use windows_sys::Wdk::Graphics::Direct3D::{
+    D3DKMT_QUERYSTATISTICS, D3DKMT_QUERYSTATISTICS_ADAPTER, D3DKMT_QUERYSTATISTICS_NODE,
+    D3DKMT_QUERYSTATISTICS_TYPE, D3DKMTQueryStatistics,
+};
+use windows_sys::Win32::Foundation::{FILETIME, FreeLibrary, HMODULE, LUID};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_MORE_DATA, PdhAddEnglishCounterW,
@@ -76,6 +80,7 @@ pub struct SysMonitor {
     pub gpus: Vec<GpuInfo>,
     pub gpu_pct: HashMap<String, Option<f32>>,
     pub gpu_history: HashMap<String, Vec<f32>>,
+    gpu_kmt: Option<GpuKmtMonitor>,
     gpu_pdh: Option<GpuPdhMonitor>,
     seq: u64,
 }
@@ -83,7 +88,13 @@ pub struct SysMonitor {
 impl SysMonitor {
     pub fn new() -> Self {
         let gpus = enumerate_dxgi_gpus();
-        let gpu_pdh = GpuPdhMonitor::open();
+        let gpu_kmt = GpuKmtMonitor::open(&gpus);
+        // PDH per-process counters are only a fallback when the kernel query is unavailable.
+        let gpu_pdh = if gpu_kmt.is_none() {
+            GpuPdhMonitor::open()
+        } else {
+            None
+        };
         let mut s = Self {
             prev_idle: 0,
             prev_kernel: 0,
@@ -97,6 +108,7 @@ impl SysMonitor {
             gpus,
             gpu_pct: HashMap::new(),
             gpu_history: HashMap::new(),
+            gpu_kmt,
             gpu_pdh,
             seq: 0,
         };
@@ -155,9 +167,22 @@ impl SysMonitor {
             }
         }
 
-        // 3. Multi-GPU utilization via Windows PDH GPU Engine counters (NVIDIA / AMD / Intel)
+        // 3. Multi-GPU utilization: kernel adapter-node busy time (matches Task Manager),
+        //    falling back to Windows PDH GPU Engine counters.
         if poll_gpu {
-            if let Some(ref mut pdh) = self.gpu_pdh {
+            if let Some(ref mut kmt) = self.gpu_kmt {
+                let map = kmt.collect();
+                for gpu in &self.gpus {
+                    if let Some(val) = map.get(&gpu.id).copied() {
+                        self.gpu_pct.insert(gpu.id.clone(), Some(val));
+                        let hist = self
+                            .gpu_history
+                            .entry(gpu.id.clone())
+                            .or_insert_with(|| Vec::with_capacity(HISTORY_LEN));
+                        push_history(hist, val);
+                    }
+                }
+            } else if let Some(ref mut pdh) = self.gpu_pdh {
                 match pdh.collect() {
                     PdhCollectState::Priming => {}
                     PdhCollectState::Ready(map) => {
@@ -405,7 +430,108 @@ pub fn enumerate_dxgi_gpus() -> Vec<GpuInfo> {
     found.into_iter().map(|(_, info)| info).collect()
 }
 
-// === Windows PDH GPU Engine Utilization Monitor ===
+// === Kernel adapter-node GPU utilization (same source as Task Manager) ===
+//
+// Task Manager reads each engine's (node's) adapter-wide busy time via D3DKMTQueryStatistics
+// and reports the busiest engine. Summing the per-process PDH "GPU Engine" counters instead
+// can wildly overstate load: per-process running time overlaps and also counts work that is
+// queued/waiting on a fence (notably with hardware-accelerated GPU scheduling), so the PDH
+// sum can sit near 100% while the engine is actually idle.
+
+/// Parses our `luid_0x{high:08x}_0x{low:08x}` GPU id back into a kernel LUID.
+fn parse_luid(id: &str) -> Option<LUID> {
+    let rest = id.strip_prefix("luid_0x")?;
+    let (high, low) = rest.split_once("_0x")?;
+    Some(LUID {
+        HighPart: u32::from_str_radix(high, 16).ok()? as i32,
+        LowPart: u32::from_str_radix(low, 16).ok()?,
+    })
+}
+
+struct KmtAdapter {
+    id: String,
+    luid: LUID,
+    nodes: u32,
+    prev: Option<(Instant, Vec<i64>)>,
+}
+
+struct GpuKmtMonitor {
+    adapters: Vec<KmtAdapter>,
+}
+
+impl GpuKmtMonitor {
+    fn open(gpus: &[GpuInfo]) -> Option<Self> {
+        let adapters: Vec<KmtAdapter> = gpus
+            .iter()
+            .filter_map(|g| {
+                let luid = parse_luid(&g.id)?;
+                let nodes = kmt_node_count(luid)?;
+                (nodes > 0).then(|| KmtAdapter {
+                    id: g.id.clone(),
+                    luid,
+                    nodes,
+                    prev: None,
+                })
+            })
+            .collect();
+        (!adapters.is_empty()).then_some(Self { adapters })
+    }
+
+    /// Busiest-engine utilization per adapter since the previous call. An adapter is
+    /// absent from the map on its first (priming) sample or if the query fails.
+    fn collect(&mut self) -> HashMap<String, f32> {
+        let mut out = HashMap::new();
+        for a in &mut self.adapters {
+            let now = Instant::now();
+            let Some(times) = (0..a.nodes)
+                .map(|n| kmt_node_running_time(a.luid, n))
+                .collect::<Option<Vec<i64>>>()
+            else {
+                a.prev = None;
+                continue;
+            };
+            if let Some((then, prev)) = a.prev.as_ref() {
+                let wall_100ns = now.duration_since(*then).as_nanos() as f64 / 100.0;
+                if wall_100ns > 0.0 {
+                    let busiest = times
+                        .iter()
+                        .zip(prev)
+                        .map(|(cur, old)| cur.saturating_sub(*old).max(0) as f64 / wall_100ns)
+                        .fold(0.0f64, f64::max);
+                    out.insert(a.id.clone(), (busiest * 100.0).clamp(0.0, 100.0) as f32);
+                }
+            }
+            a.prev = Some((now, times));
+        }
+        out
+    }
+}
+
+fn kmt_query(
+    luid: LUID,
+    ty: D3DKMT_QUERYSTATISTICS_TYPE,
+    node: u32,
+) -> Option<D3DKMT_QUERYSTATISTICS> {
+    unsafe {
+        let mut q: D3DKMT_QUERYSTATISTICS = zeroed();
+        q.Type = ty;
+        q.AdapterLuid = luid;
+        q.Anonymous.QueryNode.NodeId = node;
+        (D3DKMTQueryStatistics(&q) >= 0).then_some(q)
+    }
+}
+
+fn kmt_node_count(luid: LUID) -> Option<u32> {
+    let q = kmt_query(luid, D3DKMT_QUERYSTATISTICS_ADAPTER, 0)?;
+    Some(unsafe { q.QueryResult.AdapterInformation.NodeCount })
+}
+
+fn kmt_node_running_time(luid: LUID, node: u32) -> Option<i64> {
+    let q = kmt_query(luid, D3DKMT_QUERYSTATISTICS_NODE, node)?;
+    Some(unsafe { q.QueryResult.NodeInformation.GlobalInformation.RunningTime })
+}
+
+// === Windows PDH GPU Engine Utilization Monitor (fallback) ===
 
 enum PdhCollectState {
     Priming,
@@ -626,6 +752,27 @@ mod tests {
         let agg = aggregate_pdh_gpu_entries(&entries);
         assert_eq!(agg.get("luid_0x00000000_0x0000ee94"), Some(&42.5));
         assert_eq!(agg.get("luid_0x00000000_0x000125b0"), Some(&62.5));
+    }
+
+    #[test]
+    fn luid_round_trips_through_gpu_id() {
+        let luid = parse_luid("luid_0x00000001_0x0000f927").expect("parse");
+        assert_eq!((luid.HighPart, luid.LowPart), (1, 0xf927));
+        assert!(parse_luid("pid_1_luid_0x0").is_none());
+        assert!(parse_luid("luid_0xzz_0x1").is_none());
+    }
+
+    #[test]
+    fn kernel_gpu_monitor_reads_dxgi_adapters() {
+        let gpus = enumerate_dxgi_gpus();
+        let Some(mut kmt) = GpuKmtMonitor::open(&gpus) else {
+            return; // No WDDM statistics on this machine (e.g. CI VM).
+        };
+        assert!(kmt.collect().is_empty(), "first sample only primes");
+        std::thread::sleep(Duration::from_millis(250));
+        let map = kmt.collect();
+        assert!(!map.is_empty());
+        assert!(map.values().all(|v| (0.0..=100.0).contains(v)));
     }
 
     #[test]

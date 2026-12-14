@@ -197,6 +197,10 @@ fn cli(codex: bool) -> Option<Value> {
     } else {
         let mut c = Command::new("agy.exe");
         c.args(["usage", "--json"]);
+        // Every 15 minutes agy spawns a background updater whose child gets
+        // its own console, which flashes a terminal window. Leave updates to
+        // interactive agy runs. The flag only accepts "true", not "1".
+        c.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
         c
     };
     let mut child = cmd

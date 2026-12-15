@@ -296,6 +296,14 @@ impl FastDeckApp {
                         p.rect_filled(sq, CornerRadius::same(12), Theme::BG_CHIP);
                         p.rect_stroke(sq, CornerRadius::same(12), Stroke::new(1.0_f32, Theme::BORDER_SUBTLE), StrokeKind::Inside);
                         let has_image = !self.draft.image_path.trim().is_empty();
+                        let is_auto_url =
+                            self.draft.action_type == "url" && self.draft.icon.is_empty();
+                        let favicon_tex = if !has_image && is_auto_url {
+                            crate::favicon::cached_path_for_url(&self.draft.url)
+                                .and_then(|p| self.favicon_preview_texture(ui.ctx(), p))
+                        } else {
+                            None
+                        };
                         if has_image {
                             if let Some(tex) = self.textures.get(&sel) {
                                 let inner = sq.shrink(6.0);
@@ -305,6 +313,11 @@ impl FastDeckApp {
                             } else {
                                 draw_icon(ui.painter(), Rect::from_center_size(sq.center(), Vec2::splat(26.0)), Icon::Upload, Theme::TEXT_PRIMARY, 1.6);
                             }
+                        } else if let Some(ref tex) = favicon_tex {
+                            let inner = sq.shrink(10.0);
+                            egui::Image::new((tex.id(), inner.size()))
+                                .corner_radius(CornerRadius::same(6))
+                                .paint_at(ui, inner);
                         } else {
                             let ic = if self.draft.icon.is_empty() {
                                 action_type_icon(&self.draft.action_type)
@@ -370,6 +383,10 @@ impl FastDeckApp {
                                     .and_then(|s| s.to_str())
                                     .unwrap_or(&self.draft.image_path)
                                     .to_string()
+                            } else if favicon_tex.is_some() {
+                                "Icon: Website favicon".to_string()
+                            } else if is_auto_url {
+                                "Icon: Auto (site favicon)".to_string()
                             } else {
                                 format!("Icon: {}", builtin_icon_label(&self.draft.icon))
                             };

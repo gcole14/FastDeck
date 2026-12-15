@@ -7,6 +7,7 @@ mod discord;
 mod dynamic_render;
 mod elgato_import;
 mod engine;
+mod favicon;
 mod gui;
 mod hid;
 mod lolmon;

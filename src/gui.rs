@@ -557,6 +557,7 @@ struct FastDeckApp {
     logo_tex: Option<TextureHandle>,
     textures: HashMap<usize, TextureHandle>,
     app_icon_textures: HashMap<String, Option<TextureHandle>>,
+    favicon_preview: Option<(PathBuf, TextureHandle)>,
     app_picker: app_picker::AppPickerState,
     last_revision: u64,
     last_widget_refresh: Instant,
@@ -633,6 +634,7 @@ impl FastDeckApp {
             logo_tex,
             textures: HashMap::new(),
             app_icon_textures: HashMap::new(),
+            favicon_preview: None,
             app_picker: Default::default(),
             last_revision: 0,
             last_widget_refresh: Instant::now() - Duration::from_secs(2),
@@ -825,6 +827,28 @@ impl FastDeckApp {
             let tex = ctx.load_texture(format!("key_{i}"), color_img, TextureOptions::LINEAR);
             self.textures.insert(i, tex);
         }
+    }
+
+    fn favicon_preview_texture(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+    ) -> Option<TextureHandle> {
+        if let Some((cached_path, tex)) = &self.favicon_preview {
+            if cached_path == &path {
+                return Some(tex.clone());
+            }
+        }
+        let img = image::open(&path).ok()?.to_rgba8();
+        let (w, h) = img.dimensions();
+        let ci = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+        let tex = ctx.load_texture(
+            format!("draft_favicon_{}", path.display()),
+            ci,
+            TextureOptions::LINEAR,
+        );
+        self.favicon_preview = Some((path, tex.clone()));
+        Some(tex)
     }
 
     fn mutate_active_keys<F: FnOnce(&mut Vec<KeyConfig>)>(&mut self, snap: &SharedState, f: F) {

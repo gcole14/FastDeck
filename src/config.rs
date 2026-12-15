@@ -510,10 +510,21 @@ impl KeyConfig {
             None
         };
 
+        let favicon_path = if self.image.is_none() && self.icon.is_none() {
+            match &self.action {
+                ActionConfig::Url { url, .. } => crate::favicon::ensure_for_url(url)
+                    .map(|p| p.to_string_lossy().into_owned()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         TileSpec {
             bg,
             image_path: self.image.clone(),
             app_icon_path,
+            favicon_path,
             icon: default_icon,
             icon_color,
             title: self.title.clone(),

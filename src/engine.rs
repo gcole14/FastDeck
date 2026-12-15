@@ -130,6 +130,7 @@ pub struct Engine {
     running: Arc<AtomicBool>,
     started_at: Instant,
     revision: u64,
+    last_favicon_gen: u64,
 }
 
 impl Engine {
@@ -167,6 +168,7 @@ impl Engine {
             running,
             started_at: Instant::now(),
             revision: 1,
+            last_favicon_gen: crate::favicon::generation(),
         }
     }
 
@@ -193,6 +195,15 @@ impl Engine {
             }
             if !self.running.load(Ordering::Relaxed) {
                 break;
+            }
+
+            // Re-render when a background website favicon download completes
+            let favicon_gen = crate::favicon::generation();
+            if favicon_gen != self.last_favicon_gen {
+                self.last_favicon_gen = favicon_gen;
+                if self.deck.is_some() && !self.sleeping {
+                    self.render_all_keys();
+                }
             }
 
             // 1b. Check foreground/running apps for Dynamic Pages auto-switching (~350ms)

@@ -17,6 +17,7 @@ pub struct TileSpec {
     pub bg: [u8; 3],
     pub image_path: Option<String>,
     pub app_icon_path: Option<String>,
+    pub favicon_path: Option<String>,
     pub icon: Option<String>,
     pub icon_color: [u8; 3],
     pub title: Option<String>,
@@ -50,6 +51,7 @@ impl Default for TileSpec {
             bg: [0, 0, 0],
             image_path: None,
             app_icon_path: None,
+            favicon_path: None,
             icon: None,
             icon_color: [122, 228, 196],
             title: None,
@@ -83,6 +85,7 @@ pub struct Renderer {
     font: Option<FontVec>,
     source_cache: HashMap<PathBuf, RgbaImage>,
     app_icon_cache: HashMap<String, Option<RgbaImage>>,
+    favicon_cache: HashMap<PathBuf, Option<RgbaImage>>,
     encoded_cache: HashMap<(TileSpec, u32, u32), Vec<u8>>,
     blank_cache: HashMap<(u32, u32), Vec<u8>>,
 }
@@ -97,6 +100,7 @@ impl Renderer {
             font,
             source_cache: HashMap::new(),
             app_icon_cache: HashMap::new(),
+            favicon_cache: HashMap::new(),
             encoded_cache: HashMap::new(),
             blank_cache: HashMap::new(),
         }
@@ -105,6 +109,7 @@ impl Renderer {
     pub fn clear_caches(&mut self) {
         self.source_cache.clear();
         self.app_icon_cache.clear();
+        self.favicon_cache.clear();
         self.encoded_cache.clear();
     }
 
@@ -157,6 +162,36 @@ impl Renderer {
                     };
                     alpha_blit_at(&mut canvas, &src, ox, oy);
                     drew_visual = true;
+                }
+            }
+        }
+
+        // 2b. Website favicon for URL shortcuts (when no custom image or explicit icon is set)
+        if !drew_visual {
+            if let Some(ref path_str) = tile.favicon_path {
+                if !path_str.is_empty() {
+                    let has_title = tile
+                        .title
+                        .as_deref()
+                        .map(|t| !t.trim().is_empty())
+                        .unwrap_or(false);
+                    if let Some(src) = self.load_favicon_rgba(Path::new(path_str), w, h, has_title) {
+                        let ox = w.saturating_sub(src.width()) / 2;
+                        let oy = if has_title {
+                            match tile.title_align {
+                                TitleAlign::Top => h.saturating_sub(src.height()).saturating_sub(6),
+                                TitleAlign::Middle => h.saturating_sub(src.height()) / 2,
+                                TitleAlign::Bottom => {
+                                    let target_cy = (h * 38) / 100;
+                                    target_cy.saturating_sub(src.height() / 2)
+                                }
+                            }
+                        } else {
+                            h.saturating_sub(src.height()) / 2
+                        };
+                        alpha_blit_at(&mut canvas, &src, ox, oy);
+                        drew_visual = true;
+                    }
                 }
             }
         }
@@ -383,6 +418,45 @@ impl Renderer {
             Some(
                 DynamicImage::ImageRgba8(raw)
                     .resize(target_side, target_side, FilterType::Lanczos3)
+                    .to_rgba8(),
+            )
+        }
+    }
+
+    fn load_favicon_rgba(
+        &mut self,
+        path: &Path,
+        w: u32,
+        h: u32,
+        has_title: bool,
+    ) -> Option<RgbaImage> {
+        let key = path.to_path_buf();
+        let raw_opt = if let Some(cached) = self.favicon_cache.get(&key) {
+            cached.clone()
+        } else {
+            let decoded = image::open(path).ok().map(|img| img.to_rgba8());
+            if self.favicon_cache.len() > 256 {
+                self.favicon_cache.clear();
+            }
+            self.favicon_cache.insert(key, decoded.clone());
+            decoded
+        };
+        let raw = raw_opt?;
+        let target_side = if has_title {
+            ((w.min(h) as f32) * 0.56).round().max(24.0) as u32
+        } else {
+            ((w.min(h) as f32) * 0.72).round().max(28.0) as u32
+        };
+        if raw.width() == target_side && raw.height() == target_side {
+            Some(raw)
+        } else {
+            let (iw, ih) = (raw.width(), raw.height());
+            let scale = target_side as f32 / iw.max(ih).max(1) as f32;
+            let nw = ((iw as f32 * scale).round() as u32).max(1);
+            let nh = ((ih as f32 * scale).round() as u32).max(1);
+            Some(
+                DynamicImage::ImageRgba8(raw)
+                    .resize(nw, nh, FilterType::Lanczos3)
                     .to_rgba8(),
             )
         }
